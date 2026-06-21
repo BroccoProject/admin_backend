@@ -1,4 +1,3 @@
-version: '3.8'
 services:
   backend:
     image: ghcr.io/broccoproject/admin_backend:latest
@@ -9,4 +8,4 @@ services:
     environment:
       - DATABASE_URL_ADMIN=${DATABASE_URL_ADMIN}
     env_file:
-      - /app/.env
+      - .env
