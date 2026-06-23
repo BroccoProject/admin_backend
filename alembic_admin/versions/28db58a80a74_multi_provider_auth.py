@@ -29,6 +29,9 @@ def upgrade() -> None:
     op.execute("DROP TYPE IF EXISTS access_request_status")
     op.execute("DROP TYPE IF EXISTS admin_role")
 
+    op.execute("CREATE TYPE admin_role AS ENUM ('editor', 'admin', 'viewer')")
+    op.execute("CREATE TYPE access_request_status AS ENUM ('pending', 'approved', 'rejected')")
+
     # Create admin_profiles
     op.create_table('admin_profiles',
         sa.Column('id', postgresql.UUID(as_uuid=True), server_default=sa.text('gen_random_uuid()'), nullable=False),
