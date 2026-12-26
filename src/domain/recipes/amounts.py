@@ -85,6 +85,27 @@ def read_amount(line: str) -> tuple[float, str] | None:
     return (round(stored[0], 2), stored[1]) if stored else None
 
 
+def piece_weight(line: str) -> tuple[float, float, bool | None] | None:
+    """For "4 salmon fillets (6 oz each)": how many, the weight in grams, and whether that is for each one (None: not said)."""
+    text = _words_to_numbers(plain(line))
+    start = re.match(rf"{RANGE}\s*", text)
+    if not start:
+        return None
+    count, rest = number(start[1]), text[start.end():]
+    unit = re.match(rf"-?({UNIT})\b\.?(?!-)", rest)
+    if (unit and CONVERSIONS[unit[1]][0] != "piece") or re.search(rf"\b(?:{CONTAINERS})\b", rest[:40]):
+        return None
+    for found in WEIGHT.finditer(rest[:90]):
+        stored = to_stored(number(found[1]), found[3])
+        if not stored or stored[1] != "g":
+            continue
+        grams = stored[0] if found[3] in ("g", "gram", "grams", "kg") else neat(stored[0])
+        before, after = rest[:found.start()], rest[found.end():]
+        each = (count == 1 or bool(re.fullmatch(r"\(?(?:about )?", before) or re.search(r"\beach\W*(?:about\W*)?$", before) or re.match(r"[\s)]*(?:/\s*[\d.]+\s*\w+[\s)]*)?(?:each|apiece)\b", after)))
+        return count, grams, True if each else False if re.search(r"\btotal\b", f"{before[-15:]} {after[:12]}") else None
+    return None
+
+
 def _times(count: float, amount: str, unit: str) -> tuple[float, str] | None:
     stored = to_stored(number(amount), unit)
     if not stored:

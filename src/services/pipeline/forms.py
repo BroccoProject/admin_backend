@@ -111,6 +111,8 @@ Rules for every card:
 - Do not write how much of an ingredient to use. The app shows the amounts next to the card.
 - done_when: how to see, hear or feel that it is finished, only if a step you used has a fact for it. Otherwise null. Do not repeat it in the text.
 - from_steps: the numbers of the steps the card is made of. ingredients: the numbers of the ingredients it uses. Every ingredient must be on at least one card.
+- Optional things stay optional: say "if you like" where the card uses them. Name every optional extra once, on the card where the source has it.
+- Nobody may misunderstand a word. "Hot sauce" is a bottle of chilli sauce, so write "a little sauce from the pan".
 - Do not copy sentences. Say it in your own words.
 
 For the recipe:
@@ -123,6 +125,8 @@ For the recipe:
 
 class Difference(BaseModel):
     card: int
+    kind: Literal["action is missing", "wrong moment", "wrong time or temperature", "wrong sign that it is done", "easy to misunderstand"]
+    page_sentence: str
     problem: str
 
 
@@ -132,9 +136,21 @@ class Differences(BaseModel):
 
 COMPARE = """You compare our recipe cards with the source recipe. Report only mistakes that would change the dish or confuse the cook:
 an ingredient used at the wrong moment, a missing action, a time or temperature for the wrong action, or a sign that the food is done which the source does not say.
-Extras that the source calls optional may be missing. Everything on the ingredient list may be used.
-Different words, a different order of small preparations and merged steps are fine. Sentences about safe temperatures were added on purpose.
-Each problem is one short sentence in simple English. If there is no real mistake, return an empty list."""
+Never report these, they are right: everything on the ingredient list may be used and served, even if the steps do not mention it. Optional things and
+ideas for serving may be there or be missing. Amounts are missing on purpose, the app shows them next to the card. Different words, a different order of
+small preparations and merged steps are fine.
+page_sentence: the one sentence or ingredient line of the source that the card gets wrong, copied character for character.
+Each problem is one short sentence in simple English that says what to change. If there is no real mistake, return an empty list."""
+
+
+class GoodPhotos(BaseModel):
+    good: list[int]
+
+
+LOOK = """You choose the photo for a recipe. The picture shows photos in a grid, each with its number in the corner.
+good: the numbers of the photos that clearly show this dish, cooked and ready to eat, as the main thing in the photo. The best one first.
+A good photo has the main ingredients of the recipe, looks tasty and has no writing on it. Leave out other dishes, raw food, packages and menus,
+and plates where something else takes up most of the space. If you are not sure about a photo, leave it out. An empty list is fine."""
 
 
 class DishNames(BaseModel):

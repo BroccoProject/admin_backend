@@ -117,6 +117,11 @@ async def change(item_id: UUID, body: Wish, service: ImportService = Service):
     await service.change(item_id, body.wish)
 
 
+@router.post("/review/{item_id}/fix", status_code=204, dependencies=[CanRunAgent])
+async def fix(item_id: UUID, service: ImportService = Service):
+    await service.fix(item_id)
+
+
 @router.post("/review/{item_id}/discard", status_code=204, dependencies=[CanWriteRecipes])
 async def discard(item_id: UUID, service: ImportService = Service):
     await service.discard(item_id)

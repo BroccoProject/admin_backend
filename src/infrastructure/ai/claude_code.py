@@ -1,5 +1,6 @@
 """Runs the Claude Code program that is installed and signed in on this computer, so it uses the normal plan."""
 import asyncio
+import base64
 import json
 import os
 import re
@@ -36,7 +37,8 @@ def find_program() -> str:
 
 def read_output(stdout: str, stderr: str) -> dict:
     try:
-        data = json.loads(stdout)
+        # With a picture there is one line for every event, and the last one is the answer.
+        data = json.loads(stdout.strip().splitlines()[-1] if stdout.startswith('{"type":"system"') else stdout)
     except json.JSONDecodeError:
         data = {}
     if not isinstance(data, dict):
@@ -67,17 +69,23 @@ class ClaudeCode:
             # Web pages are part of the prompt. Without tools they cannot make Claude do anything here.
             "--tools", tools, *(["--allowedTools", tools] if tools else []),
             "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
-            "--model", self.model, "--output-format", "json", "--json-schema", json.dumps(question.schema), "--system-prompt", question.system,
+            "--model", self.model, *(["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"] if question.picture else ["--output-format", "json"]),
+            "--json-schema", json.dumps(question.schema), "--system-prompt", question.system,
         ]
 
     async def answer(self, question: Question, timeout: float) -> dict:
         command = self.command(question)
         folder = Path(tempfile.gettempdir()) / "brocco-claude"
         folder.mkdir(exist_ok=True)
+        text = question.prompt
+        if question.picture:
+            source = {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(question.picture).decode()}
+            content = [{"type": "image", "source": source}, {"type": "text", "text": text}]
+            text = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
 
         # A thread, because the event loop that uvicorn uses on Windows cannot start programs.
         def run() -> subprocess.CompletedProcess:
-            return subprocess.run(command, input=question.prompt, capture_output=True, text=True, encoding="utf-8",
+            return subprocess.run(command, input=text, capture_output=True, text=True, encoding="utf-8",
                                   env=clean_environment(), cwd=folder, timeout=timeout)
 
         try:

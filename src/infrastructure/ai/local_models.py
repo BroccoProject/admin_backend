@@ -39,6 +39,8 @@ def parse(text: object, name: str) -> dict:
 def messages(question: Question, name: str) -> list[dict]:
     if question.web_search:
         raise AIUnavailable(f"{name} cannot search the web. Use Claude Code for this step, or paste a link.")
+    if question.picture:  # Most small models cannot, and then they make something up.
+        raise AIUnavailable(f"{name} is not used for looking at pictures.")
     return [{"role": "system", "content": question.system}, {"role": "user", "content": question.prompt}]
 
 

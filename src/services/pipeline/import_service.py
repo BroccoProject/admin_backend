@@ -18,9 +18,9 @@ from infrastructure.ai.base import AIError
 from infrastructure.database.models import AppSetting, ImportBatch, ImportItem, Ingredient, Recipe, RecipeVersion
 from services.ingredients.ingredient_service import IngredientService
 from services.pipeline import forms
-from services.pipeline.checks import CHECKS
-from services.pipeline.photos import PhotoFinder
-from services.pipeline.pipeline import STEPS
+from services.pipeline.checks import CHECKS, FIXABLE
+from services.pipeline.photos import Busy, PhotoFinder
+from services.pipeline.pipeline import STEPS, final_draft
 from services.recipes.recalculate import FOOD_FIELDS
 from services.recipes.recipe_service import RecipeService
 from services.settings.settings_service import SettingsService
@@ -190,7 +190,7 @@ class ImportService:
             if not p["solved"]:
                 open_by_check.setdefault(p["check"], []).append(p["text"])
         return {
-            "id": item.id, "recipe": recipe, "problems": item.problems,
+            "id": item.id, "recipe": recipe, "problems": [{**p, "fixable": p["check"] in FIXABLE} for p in item.problems],
             "base": {k: results["base"]["page"].get(k) for k in ("url", "site", "title")}, "others": results["base"]["others"],
             "cards": [card(i, s) for i, s in enumerate(data.steps)], "ingredients": [ingredient(line) for line in data.ingredients],
             "photos": results["photos"]["candidates"],
@@ -208,9 +208,12 @@ class ImportService:
 
     async def find_photos(self, item_id: UUID, words: str) -> None:
         item = await self._item(item_id)
-        found, all_answered = await self.photos.find(words)
+        try:
+            found = await self.photos.find(words)
+        except Busy:
+            raise InvalidInputError("The photo service is busy. Try again in a minute.") from None
         if not found:
-            raise InvalidInputError("No free photo found with these words." if all_answered else "The photo services are busy. Try again in a minute.")
+            raise InvalidInputError("No photo found with these words that we may certainly use.")
         known = {photo["url"]: photo for photo in [*found, *item.results["photos"]["candidates"]]}
         item.results = {**item.results, "photos": {**item.results["photos"], "candidates": list(known.values())[:16]}}
         await self.admin_db.commit()
@@ -233,10 +236,21 @@ class ImportService:
                 raise InvalidInputError(f"{item.name} still has open problems.")
         for item in items:
             await self.recipes.set_status(item.recipe_id, published=True)
+            await self._remember_names(item)
             edits = select(func.count()).where(RecipeVersion.recipe_id == item.recipe_id, RecipeVersion.why.in_(("Edited", "Changed by AI")))
             item.status, item.changed_by_hand = "published", bool((await self.admin_db.execute(edits)).scalar_one())
             await self.admin_db.commit()
         return len(items)
+
+    async def _remember_names(self, item: ImportItem) -> None:
+        """A person looked at the recipe, so the next page with "paprika powder" finds paprika without AI."""
+        used = {str(line.ingredient_id) for line in (await self.recipes.detail(item.recipe_id))["data"].ingredients}
+        for new in item.results["match"].get("aliases", []):
+            if new["ingredient_id"] in used and re.fullmatch(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,3}", new["alias"]) and " or " not in new["alias"]:
+                try:
+                    await IngredientService(self.db).add_alias(UUID(new["ingredient_id"]), new["alias"])
+                except InvalidInputError:
+                    pass  # Another ingredient has this name by now.
 
     async def discard(self, item_id: UUID) -> None:
         item = await self._item(item_id)
@@ -244,10 +258,18 @@ class ImportService:
         item.status, item.recipe_id = "discarded", None
         await self.admin_db.commit()
 
+    async def fix(self, item_id: UUID) -> None:
+        """AI corrects all open problems in the text of the cards at once."""
+        item = await self._item(item_id)
+        texts = [f"- {p['text']}" for p in item.problems if not p["solved"] and p["check"] in FIXABLE]
+        if not texts:
+            raise InvalidInputError("There is nothing here that AI can fix.")
+        await self.change(item_id, "\n".join(["Correct these mistakes and leave everything else as it is:", *texts]))
+
     async def change(self, item_id: UUID, wish: str) -> None:
         """AI writes the cards again. It gets the original facts, its last cards and the wish, never only the wish."""
         item = await self._item(item_id)
-        item.results = {**{k: v for k, v in item.results.items() if k not in ("write", "cards")}, "last_draft": item.results["write"]["draft"]}
+        item.results = {**{k: v for k, v in item.results.items() if k not in ("write", "cards")}, "last_draft": final_draft(item.results)}
         item.wish, item.status, item.attempts = wish.strip(), "waiting", 0
         await self.admin_db.commit()
 

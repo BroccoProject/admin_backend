@@ -1,6 +1,7 @@
 """A whole run with a stand-in AI and stand-in websites: from a dish name to a published recipe."""
 import io
 import json
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -11,9 +12,11 @@ from helpers import ingredient
 from infrastructure.ai.base import AIBadAnswer, AILimitReached
 from infrastructure.ai.service import TextAI
 from infrastructure.database.connection_admin import AsyncAdminSessionLocal
+from infrastructure.database.models import Ingredient
 from services.pipeline import checks, forms
 from services.pipeline.pages import PageError, PageReader
-from services.pipeline.photos import PhotoFinder, usable
+from services.pipeline.photos import PhotoFinder, certain, other_spelling, shows
+from services.pipeline.pipeline import Pipeline
 from worker import Worker
 
 INGREDIENTS = ["300 g chicken breast, diced", "1 cup rice", "2 tbsp olive oil", "1 tbsp olive oil, for the sauce", "Salt to taste"]
@@ -35,14 +38,19 @@ def picture() -> bytes:
 PAGES = {"a.com": "Chicken Rice Bake", "b.com": "The Best Chicken Rice Bake", "c.com": "Easy chicken and rice bake"}
 
 
+def commons(index: int, title: str, credit: str, *categories: str) -> dict:
+    meta = {"LicenseShortName": "CC BY 4.0", "Artist": "<b>Ann</b>", "Credit": f"<span>{credit}</span>"}
+    return {"index": index, "title": f"File:{title}.jpg", "categories": [{"title": f"Category:{c}"} for c in categories], "imageinfo": [{
+        "thumburl": f"https://img.com/{index}.jpg", "descriptionurl": f"https://img.com/{index}", "width": 1200, "height": 900, "mime": "image/jpeg",
+        "extmetadata": {key: {"value": value} for key, value in meta.items()}}]}
+
+
 def web(request: httpx.Request) -> httpx.Response:
     host = request.url.host
-    if host == "api.openverse.org":
-        return httpx.Response(200, json={"results": [
-            {"title": "Chicken rice bake", "url": "https://img.com/1.jpg", "foreign_landing_url": "https://img.com/1", "creator": "Ann", "source": "x",
-             "license": "by", "license_version": "4.0", "width": 1200, "height": 900, "tags": []}]})
     if host == "commons.wikimedia.org":
-        return httpx.Response(503)
+        return httpx.Response(200, json={"query": {"pages": {str(n): commons(n, *photo) for n, photo in enumerate([
+            ("Chicken rice bake with bread", "Own work"), ("Chicken rice bake", "Own work"), ("Chicken rice bake 2", "https://unsplash.com/x", "Images from Unsplash (review needed)"),
+            ("Chicken soup", "Own work")])}}})
     if host == "img.com":
         return httpx.Response(200, content=picture())
     if request.url.path == "/robots.txt":
@@ -76,7 +84,7 @@ class FakeAI:
     def __init__(self, **answers):
         self.prompts = []
         self.answers = {"links": {"links": [{"url": f"https://{h}/recipe", "dish": "x"} for h in [*PAGES, "refuses.com"]]}, "servings": facts(), "dish": cards(),
-                        "differences": {"differences": []}, "foods": {"foods": []}, "names": {"names": []}} | answers
+                        "differences": {"differences": []}, "foods": {"foods": []}, "names": {"names": []}, "good": {"good": [2]}} | answers
 
     async def answer(self, question, timeout):
         self.prompts.append(question.prompt)
@@ -124,15 +132,34 @@ async def test_from_a_name_to_a_published_recipe(kitchen):
     assert first["instruction"] == "Warm the oil. Brown the chicken for 5–7 minutes." and first["duration_seconds"] == 300
     assert first["done_when"] == "The chicken is golden." and first["done_from"] == "page"
     # AI made this cue up, so it is gone. The safe temperature comes from our table.
-    assert second["done_when"].startswith("The thickest part has reached 74") and second["done_from"] == "safety table"
+    assert second["done_when"] == "Check the chicken breast: 74 °C in the largest piece, with no pink left." and second["done_from"] == "safety table"
     assert "200 °C" in second["instruction"] and second["quotes"] == [STEPS[1]]
     assert data["methods"] == ["one_pan"], "It is baked, so it is not a no cook dish"
     assert data["image_url"].startswith("/media/") and data["image_license"] == "CC BY 4.0"
+    assert data["image_source_url"] == "https://img.com/1", "AI saw that the second photo shows the dish"
+    assert [p["page"] for p in detail["photos"]] == ["https://img.com/1", "https://img.com/0"], "Only photos that we may certainly use"
     assert detail["base"]["site"] in PAGES and len(detail["others"]) == 2
 
     assert (await kitchen.post("/imports/review/publish", json={"ids": [item["id"]]})).status_code == 200
     assert (await kitchen.get("/imports/review")).json() == []
     assert (await kitchen.get("/imports/trust")).json() == {"published": 1, "changed": 0}
+
+
+async def test_pasted_text_never_opens_its_link(kitchen):
+    """People paste because the site refuses the panel."""
+    opened = []
+
+    def watched(request):
+        opened.append(request.url.host)
+        return web(request)
+    text = "\n".join(["Serves 2. Ready in 40 minutes.", *INGREDIENTS, *STEPS])
+    started = await kitchen.post("/imports/paste", json={"name": "Chicken rice bake", "text": text, "link": "https://refuses.com/my-recipe"})
+    ai = FakeAI(links={"links": [{"url": f"https://{h}/recipe", "dish": "x"} for h in PAGES]})
+    await work(ai, watched)
+    item = (await kitchen.get(f"/imports/{started.json()['id']}")).json()["items"][0]
+    assert item["state"] in ("ready", "check"), item["message"]
+    assert "refuses.com" not in opened and "Do not use these websites: refuses.com" in ai.prompts[0]
+    assert (await kitchen.get(f"/imports/review/{item['id']}")).json()["base"]["url"] == "https://refuses.com/my-recipe"
 
 
 async def test_a_dish_that_too_few_sites_have_is_refused(kitchen):
@@ -190,11 +217,15 @@ async def test_new_ingredients_wait_for_a_person(kitchen):
         line["quote"] = name
     item = (await run(kitchen, FakeAI(servings=changed, foods=foods), transport=other_names))["items"][0]
     detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
-    assert [p["text"] for p in detail["problems"]] == ["The page says 'long rice thing'. We used white rice"]
+    assert detail["problems"] == [], "The same kind of food with the same allergens is no reason to ask"
     assert "Not confirmed: poussin" in [c["problem"] for c in detail["checks"]]
-    await kitchen.post(f"/imports/review/{item['id']}/solve", json={"key": detail["problems"][0]["key"]})
-    rice = next(i for i in (await kitchen.get("/ingredients")).json() if i["name"] == "white rice")
-    assert "long rice thing" in rice["aliases"]
+
+    async def names() -> list[str]:
+        return next(i for i in (await kitchen.get("/ingredients")).json() if i["name"] == "white rice")["aliases"]
+    assert "long rice thing" not in await names()
+    await kitchen.post("/ingredients/confirm", json={"ids": [i["id"] for i in detail["ingredients"]]})
+    assert (await kitchen.post("/imports/review/publish", json={"ids": [item["id"]]})).status_code == 200
+    assert "long rice thing" in await names(), "The next page with this name needs no AI"
 
 
 async def test_a_change_by_ai_gets_the_facts_and_keeps_other_edits(kitchen):
@@ -220,7 +251,7 @@ async def test_a_reached_limit_waits_and_continues_at_the_same_step(kitchen):
     asked = len(ai.prompts)
     await work(ai)
     assert (await kitchen.get(f"/imports/{result['id']}")).json()["items"][0]["state"] == "ready"
-    assert len(ai.prompts) - asked == 3, "Finding pages is not done again"
+    assert len(ai.prompts) - asked == 4, "Facts, cards, comparing and the photo. Finding pages is not done again"
 
 
 async def test_one_broken_dish_does_not_stop_the_others(kitchen):
@@ -270,9 +301,166 @@ def test_list_marks_are_not_part_of_a_quote():
         "1 lb steak", "Heat the oil", "½ cup milk", "1.5 kg flour", "(400 g) beans"]
 
 
-def test_photo_licences():
-    photo = {"title": "Shakshuka", "url": "u", "page": "p", "side": 900, "words": "Shakshuka in a pan", "license": "CC BY-SA 4.0"}
-    assert usable(photo, "Shakshuka")
-    assert not usable({**photo, "license": "CC BY-NC 2.0"}, "Shakshuka") and not usable({**photo, "license": "Fair use"}, "Shakshuka")
-    assert not usable({**photo, "words": "Horse carriage"}, "Shakshuka") and not usable({**photo, "side": 300}, "Shakshuka")
+def test_only_photos_that_we_may_certainly_use():
+    photo = {"title": "Turkey chilli in a bowl", "url": "u", "page": "p", "side": 900, "kind": "image/jpeg", "license": "CC BY-SA 4.0", "origin": "Own work", "marks": []}
+    assert certain(photo)
+    assert not certain({**photo, "license": "CC BY-NC 2.0"}) and not certain({**photo, "license": "Fair use"})
+    flickr = {**photo, "origin": "https://flickr.com/x"}
+    assert not certain(flickr) and certain({**flickr, "marks": ["Flickr images reviewed by FlickreviewR 2"]})
+    assert not certain({**flickr, "marks": ["Images from Unsplash", "Images from Unsplash (review needed)"]})
+    assert certain({**photo, "marks": ["Files with coordinates missing SDC location of creation"]})
+    assert not certain({**photo, "marks": ["Deletion requests/2026"]})
+
+    assert shows(photo, "Turkey chili") and not shows({**photo, "title": "Turkish Bread with Chilli Sauce"}, "Turkey chilli")
+    assert not shows({**photo, "side": 300}, "Turkey chilli") and not shows({**photo, "title": "Turkey chilli ingredients"}, "Turkey chilli")
+    assert shows({**photo, "title": "Salmon on a plate"}, "Air fryer salmon") and not shows({**photo, "kind": "application/pdf"}, "Turkey chilli")
+    assert other_spelling("Turkey chilli") == "Turkey chili" and other_spelling("Garlic Prawns") == "Garlic shrimp" and other_spelling("Greek salad") == "Greek salad"
     assert RecipeInput(title="x").image_url is None
+
+
+def test_page_weights_and_unsafe_temperatures():
+    """From a real recipe: 340 g chops counted as 200 g, and 59 °C stayed on the card."""
+    pork = Ingredient(id=uuid4(), name="pork chop", food_group="meat", grams_per_piece=200, protein_g=21)
+    salmon = Ingredient(id=uuid4(), name="salmon", food_group="fish", grams_per_piece=170)
+    fact = {"amount": 2, "unit": "piece", "prep": "dried"}
+    weighed = Pipeline._weighed
+    assert weighed({**fact, "quote": "2 bone-in pork chops (12 ounces each)"}, pork) == (680, "g", "dried, 2 pieces")
+    assert weighed({**fact, "quote": "4 salmon fillets (6 oz)"}, salmon) == (4, "piece", "dried")
+    assert weighed({**fact, "quote": "2 salmon fillets (350 g)"}, salmon) == (2, "piece", "dried")
+
+    beans = Ingredient(id=uuid4(), name="kidney beans", food_group="pulse", matched_to="Beans, kidney, canned, drained solids", protein_g=8)
+    can = {"amount": 430, "unit": "g", "prep": None}
+    assert weighed({**can, "quote": "15 oz kidney beans (drained and rinsed)"}, beans) == (260, "g", "drained (430 g with liquid)")
+    assert weighed({**can, "amount": 240, "quote": "240 g kidney beans, drained weight"}, beans) == (240, "g", None)
+
+    def line(ingredient, quote, prep=None):
+        return Pipeline._line(ingredient, 430, "g", prep, quote, [1])
+    both, known = [line(beans, "15 oz beans with their juice"), line(pork, "15 oz bone-in chops")], {str(i.id): i for i in (beans, pork)}
+    shown = Pipeline._weight_problems(both, known, 2)
+    assert ["liquid" in shown[0]["text"], "bone" in shown[1]["text"]] == [True, True]
+    assert not Pipeline._weight_problems(both, known, 8), "2 g of protein more or less do not matter"
+    assert not Pipeline._weight_problems([line(beans, "15 oz beans, drained", "drained (430 g with liquid)"), line(pork, "430 g pork")], known, 1)
+
+    def card(text, done, seconds=None):
+        return {"instruction": text, "done_when": done, "done_from": "page" if done else None, "duration_seconds": seconds, "ingredients": []}
+    made = [card("Sear the chops.", "Golden brown.", 120), card("Cook the chops for 6 minutes.", "The middle reaches 59 °C.", 360),
+            card("Heat the butter. Chop the garlic and add it.", "It is bubbly.", 60)]
+    made[1]["instruction"] += " Take them out at 59 °C."
+    Pipeline._add_safety(made, [line(pork, "2 pork chops")], {str(pork.id): pork})
+    assert made[1]["done_when"].startswith("Check the pork chop: 63 °C in the thickest part") and made[1]["done_from"] == "safety table"
+    assert made[1]["instruction"].endswith("Take them out at 63 °C.") and made[2]["done_when"] == "It is bubbly."
+
+    # The page says itself when the turkey is done, so the temperature belongs there and not to the onions.
+    turkey = Ingredient(id=uuid4(), name="turkey mince", food_group="poultry")
+    made = [card("Fry the turkey.", "The turkey is cooked through.", 300), card("Add the onion to the turkey and fry it.", "The onion is soft.", 300)]
+    Pipeline._add_safety(made, [line(turkey, "1 lb turkey")], {str(turkey.id): turkey})
+    assert made[0]["done_when"] == "The turkey is cooked through. Check the turkey mince: 74 °C inside, with no pink left." and made[1]["done_when"] == "The onion is soft."
+
+
+async def test_cooked_rice_is_not_raw_rice(api):
+    """750 g of cooked rice was counted as raw rice, which is almost three times the energy."""
+    from sqlalchemy import select
+
+    from infrastructure.database.connection import AsyncSessionLocal
+    raw = dict(food_group="grain", matched_to="Rice, white, raw", grams_per_ml=0.8)
+    await ingredient(api, "white rice", aliases=["rice"], **raw)
+    await ingredient(api, "cooked white rice", food_group="grain", aliases=["cooked rice"], matched_to="Rice, white, cooked")
+    await ingredient(api, "brown rice", **raw)
+
+    class AI:
+        async def __call__(self, form, *_, **__):
+            ours = {i.name: n for n, i in enumerate(every, 1)}
+            return forms.SuggestedFoods(foods=[forms.SuggestedFood(name="cooked brown rice", same_as=ours["brown rice"], food_entry=1, food_group="grain", contains_meat=False, allergens=[])])
+
+    pipeline = Pipeline.__new__(Pipeline)
+    pipeline._ask = AI()
+    lines = ["4 cups cooked rice", "4 cups leftover rice", "200 g rice, cooked", "2 cups cooked brown rice"]
+    async with AsyncSessionLocal() as db:
+        every = (await db.execute(select(Ingredient).order_by(Ingredient.name))).scalars().all()
+        found, problems, _ = await pipeline._ingredients(db, {"ingredients": [{"name": "brown rice" if "brown" in q else "rice", "quote": q} for q in lines]})
+        assert [i.name for i in found] == ["cooked white rice", "cooked white rice", "white rice", "cooked brown rice"] and not problems
+
+
+async def test_ai_corrects_the_cards_before_a_person_sees_them(kitchen):
+    wrong = {"differences": [{"card": 2, "kind": "action is missing", "page_sentence": STEPS[1], "problem": "Say that the rice goes in first."},
+                             # Without a sentence that is really on the page, it is a false alarm.
+                             {"card": 3, "kind": "action is missing", "page_sentence": "The steps never mention salt.", "problem": "Salt is new."}]}
+    better = cards()
+    better["cards"][1]["title"] = "Bake it with the rice"
+    ai = FakeAI(dish=[cards(), better], differences=[wrong, {"differences": []}])
+    item = (await run(kitchen, ai))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    assert item["state"] == "ready" and detail["cards"][1]["title"] == "Bake it with the rice"
+    asked = next(p for p in ai.prompts if "A careful reader" in p)
+    assert "Say that the rice goes in first." in asked and "Salt is new" not in asked and "Brown the chicken: " in asked
+
+
+async def test_what_ai_cannot_correct_can_be_tried_again_with_one_click(kitchen):
+    wrong = {"differences": [{"card": 2, "kind": "wrong moment", "page_sentence": STEPS[1], "problem": "The rice comes too late."}]}
+    item = (await run(kitchen, FakeAI(differences=wrong)))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    assert item["state"] == "check" and [(p["text"], p["fixable"]) for p in detail["problems"]] == [("Card 2: The rice comes too late.", True)]
+    assert (await kitchen.post(f"/imports/review/{item['id']}/fix")).status_code == 204
+    better = cards()
+    better["cards"][1]["title"] = "Rice first"
+    ai = FakeAI(dish=better)
+    await work(ai)
+    assert any("The rice comes too late." in p for p in ai.prompts)
+    assert [i["state"] for i in (await kitchen.get("/imports/review")).json()] == ["ready"]
+    assert (await kitchen.post(f"/imports/review/{item['id']}/fix")).status_code == 422
+
+
+async def test_optional_things_are_marked_and_never_a_problem(kitchen):
+    await ingredient(kitchen, "feta", food_group="dairy", allergens=["milk"])
+    await ingredient(kitchen, "quinoa", food_group="grain")
+    await ingredient(kitchen, "lemon", food_group="fruit")
+    steps = [STEPS[0], STEPS[1], STEPS[2] + " Serve with lemon wedges, quinoa or bread. A sprinkle of feta on top is also nice!"]
+    given = facts()
+    given["steps"][2]["quote"] = steps[2]
+    given["ingredients"].append({"name": "lemon", "amount": None, "unit": None, "prep": None, "quote": "Lemon wedges"})
+    page = html("Chicken rice bake", [*INGREDIENTS, "Lemon wedges"]).replace(json.dumps(STEPS[2]), json.dumps(steps[2]))
+    made = cards()
+    made["cards"][2] |= {"text": "Add salt until you like it. Put lemon on the plate, and feta on top if you like.", "ingredients": [5, 6]}
+
+    def pages(request):
+        return httpx.Response(200, html=page) if request.url.host in PAGES and request.url.path != "/robots.txt" else web(request)
+    ai = FakeAI(servings=given, dish=made)
+    item = (await run(kitchen, ai, transport=pages))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    assert item["state"] == "ready", (detail["problems"], [c for c in detail["checks"] if not c["ok"]])
+    notes = {i["prep_note"] for i in detail["recipe"]["data"]["ingredients"]}
+    assert {"optional", "to serve"} <= notes and "Optional extras without a number: feta" in "".join(ai.prompts)
+    assert "quinoa" not in [i["name"] for i in detail["ingredients"]]
+
+
+async def test_a_busy_photo_service_is_asked_again(kitchen):
+    def busy(request):
+        return httpx.Response(503) if request.url.host == "commons.wikimedia.org" else web(request)
+    item = (await run(kitchen, FakeAI(), transport=busy))["items"][0]
+    assert (await kitchen.get(f"/imports/review/{item['id']}")).json()["recipe"]["data"]["image_url"] is None
+
+    async def text_ai(key=None):
+        return TextAI(FakeAI(), AsyncAdminSessionLocal)
+    await Worker(PageReader(), PhotoFinder(httpx.MockTransport(web)), text_ai).missing_thumbnails()
+    assert (await kitchen.get(f"/imports/review/{item['id']}")).json()["recipe"]["data"]["image_url"].startswith("/media/")
+
+
+def test_numbers_in_cards_read_well():
+    slots = {"n1": {"label": "0.75 teaspoon"}, "n2": {"label": "2–2.5 cm cubes"}, "n3": {"label": "0.25-cupfuls"}, "n4": {"label": "1.5 tablespoons"}}
+    assert checks.fill_in("Sprinkle {n1} on.", slots) == "Sprinkle ¾ teaspoon on."
+    assert checks.fill_in("Cut it into cubes of {n2}.", slots) == "Cut it into cubes of 2–2.5 cm."
+    assert checks.fill_in("Drop it in {n3}, with {n4}.", slots) == "Drop it in ¼-cupfuls, with 1½ tablespoons."
+
+
+def test_the_safety_check_is_on_the_card_that_cooks_the_meat_and_not_where_it_is_warmed_up():
+    chicken = Ingredient(id=uuid4(), name="chicken breast", food_group="poultry")
+    text = [("Cook the chicken in hot oil for 5 minutes.", None), ("Put the chicken back and cook for 2 minutes.", "The chicken is heated all the way through.")]
+    made = [{"instruction": i, "done_when": d, "done_from": "page" if d else None, "duration_seconds": 120, "ingredients": [str(chicken.id)]} for i, d in text]
+    Pipeline._add_safety(made, [{"ingredient_id": str(chicken.id), "quotes": ["1 lb chicken breast, diced"]}], {str(chicken.id): chicken})
+    assert made[0]["done_when"] == "Check the chicken breast: 74 °C in the largest piece, with no pink left." and "74" not in made[1]["done_when"]
+
+
+def test_headings_and_quotes_of_pages():
+    assert checks.is_heading("Cooking") and not checks.is_heading("Serve.") and not checks.is_heading("Bake for 20 minutes")
+    assert checks.sentences("Cook it, which can lead to burning.Some like it. Done!") == ["Cook it, which can lead to burning.", "Some like it.", "Done!"]
+    assert checks.SERVING.search("Serve warm with rice, quinoa or noodles.") and not checks.SERVING.search("Add the oil.")

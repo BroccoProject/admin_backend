@@ -49,6 +49,7 @@ class RecipeService:
         recipe = await self.repository.get(recipe_id)
         checks = self._checks(recipe)
         await self.db.commit()
+        await self.db.refresh(recipe, ["updated_at"])  # The database sets it when the rules gave new values.
         maps = await self.db.execute(select(Category.id, Category.title).join(RoadmapNode).where(RoadmapNode.recipe_id == recipe_id))
         calculated = ("kcal", "protein_g", "carbs_g", "fat_g", "options", "allergens", "main_protein")
         return {

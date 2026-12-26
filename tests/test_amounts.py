@@ -1,8 +1,8 @@
 import pytest
 
-from domain.recipes.amounts import numbers, read_amount, read_other, read_temperature, read_time
+from domain.recipes.amounts import numbers, piece_weight, read_amount, read_other, read_temperature, read_time
 from domain.recipes.matching import Names, dish_words, same_name, without_amount
-from domain.recipes.safety import add_cue, rule_for
+from domain.recipes.safety import add_cue, mentions, rule_for
 
 
 @pytest.mark.parametrize("line, expected", [
@@ -77,3 +77,20 @@ def test_safe_temperatures():
     assert rule_for("smoked salmon", "fish") is None and rule_for("tofu", "pulse") is None
     assert add_cue("The juices run clear.", 74, "Safe.") == "The juices run clear. Safe."
     assert add_cue("It has 75 °C inside.", 74, "Safe.") == "It has 75 °C inside."
+    assert add_cue("Both sides are golden. It has 59 °C inside.", 63, "Safe.") == "Both sides are golden. Safe."
+    assert add_cue("It reaches 59 °C.", 63, "Safe.") == "Safe."
+
+
+def test_a_card_about_garlic_is_not_about_pork_chops():
+    assert mentions("Cook the chops for 2 minutes.", "pork chop") and mentions("Turn each chop.", "pork chop") and mentions("Fry the pork.", "pork chop")
+    assert not mentions("Chop the garlic very finely.", "pork chop") and not mentions("Pour in the white wine.", "white fish")
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("2 bone-in pork chops (1 ¼ inches thick, 12 ounces each)", (2, 340, True)), ("4 (6-ounce) salmon fillets", (4, 170, True)),
+    ("2 6-oz steaks", (2, 170, True)), ("2 chicken breasts (about 1 lb)", (2, 450, None)), ("4 chicken thighs, 600g total", (4, 600, False)),
+    ("1 (3 lb) chicken", (1, 1360, True)), ("1 onion (chopped, about 1 cup)", None), ("2 (15 oz) cans black beans", None), ("300 g beef", None),
+    ("4 thighs, each about 150 g", (4, 150, True)), ("4 salmon fillets (170g/6oz each)", (4, 170, True)),
+])
+def test_weight_of_pieces(line, expected):
+    assert piece_weight(line) == expected

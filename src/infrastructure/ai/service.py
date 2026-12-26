@@ -45,9 +45,11 @@ class TextAI:
         self.sessions = sessions
 
     async def ask(self, form: type[Form], *, task: str, version: str, system: str, prompt: str,
-                  web_search: bool = False, timeout: float = 180) -> Form:
-        question = Question(system=system, prompt=prompt, schema=strict_schema(form), web_search=web_search)
+                  web_search: bool = False, picture: bytes | None = None, timeout: float = 180) -> Form:
+        question = Question(system=system, prompt=prompt, schema=strict_schema(form), web_search=web_search, picture=picture)
         parts = [self.provider.key, self.provider.model, task, version, system, prompt, question.schema, web_search]
+        if picture:
+            parts.append(hashlib.sha256(picture).hexdigest())
         key = hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
         async with self.sessions() as db:
             # A search is always done again, because the web changes and the last one may have found nothing.

@@ -19,11 +19,13 @@ from services.pipeline.import_service import started_today
 from services.pipeline.pages import PageReader
 from services.pipeline.photos import PhotoFinder
 from services.pipeline.pipeline import STEPS, Pipeline, Stop
+from services.recipes.recipe_service import RecipeService, as_input
 from services.settings.settings_service import SettingsService
 from services.step_photos.step_photo_service import StepPhotoQueue
 
 AT_ONCE = 3
 ATTEMPTS = 3
+PHOTO_WAIT = 60  # seconds
 LOCK = 720_177
 log = logging.getLogger("worker")
 
@@ -50,12 +52,13 @@ class Worker:
                 await db.execute(update(ImportItem).where(ImportItem.status == "running").values(status="waiting"))
                 await db.commit()
             log.info("Waiting for recipes.")
-            photos = asyncio.create_task(self.make_photos())  # Kept in a variable, otherwise Python may throw it away.
+            others = [asyncio.create_task(t) for t in (self.make_photos(), self.find_thumbnails())]  # Kept, otherwise Python may throw them away.
             tasks: set[asyncio.Task] = set()
             seen = None
             while True:
-                if photos.done():
-                    photos.result()  # Never happens, but if it does, it must not stay silent.
+                for other in others:
+                    if other.done():
+                        other.result()  # Never happens, but if it does, it must not stay silent.
                 if seen is None or now() - seen > timedelta(seconds=10):
                     seen = now()
                     await self.show_life()
@@ -76,6 +79,39 @@ class Worker:
                 log.exception("Step photos")
                 wait = 10
             await asyncio.sleep(wait)
+
+    async def find_thumbnails(self) -> None:
+        while True:
+            try:
+                await self.missing_thumbnails()
+            except Exception:  # For example the database is away for a moment.
+                log.exception("Thumbnails")
+            await asyncio.sleep(PHOTO_WAIT)
+
+    async def missing_thumbnails(self) -> None:
+        """Searches again for drafts that got no photo because the photo service was busy."""
+        async with AsyncAdminSessionLocal() as db:
+            busy = ImportItem.results["photos"]["busy"].as_boolean()
+            items = (await db.execute(select(ImportItem).where(ImportItem.status == "review", busy)
+                                      .options(selectinload(ImportItem.batch)))).scalars().all()
+            for item in items:
+                try:
+                    found = await (await self._pipeline()).photos(item)
+                except (AILimitReached, AIUnavailable):
+                    return
+                if found["busy"]:
+                    continue  # The next round is in a minute.
+                await db.refresh(item)
+                if item.status != "review":
+                    continue
+                item.results = {**item.results, "photos": found}
+                await db.commit()
+                if found["chosen"]:
+                    async with AsyncSessionLocal() as recipes, AsyncAdminSessionLocal() as versions:
+                        service = RecipeService(recipes, versions)
+                        data = as_input(await service.repository.get(item.recipe_id))
+                        if not data.image_url:
+                            await service.save(item.recipe_id, data.model_copy(update=found["chosen"]), by=item.batch.created_by, why="Thumbnail found")
 
     async def show_life(self) -> None:
         value = {"seen": now().isoformat(), "note": self.note if self.wait_until and self.wait_until > now() else None}

@@ -111,6 +111,15 @@ class Names:
 DESCRIBING_SINGULAR = {singular(part) for word in DESCRIBING for part in word.split("-")}
 
 
+COOKED = re.compile(r"\b(?:pre-?cooked|cooked|leftover|day-old|rotisserie)\b")
+RAW = re.compile(r"\b(?:raw|dry|uncooked)\b", re.I)
+
+
+def is_cooked(line: str) -> bool:
+    """ "4 cups cooked rice" is weighed cooked. "200 g rice, cooked" is weighed raw and cooked afterwards."""
+    return bool(COOKED.search(without_amount(line).split(",")[0]))
+
+
 def without_amount(line: str) -> str:
     """The rest of an ingredient line, for comparing pages before AI has read them."""
     text = plain(line)

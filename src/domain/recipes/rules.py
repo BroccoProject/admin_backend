@@ -11,7 +11,7 @@ FEW_INGREDIENTS = 6
 # These may be listed without an amount ("salt to taste").
 WITHOUT_AMOUNT = {"spice", "fat"}
 # So may a lemon wedge next to the plate. It is too little to count.
-ON_THE_SIDE = re.compile(r"\b(to serve|for serving|garnish|optional|to taste)\b", re.I)
+ON_THE_SIDE = re.compile(r"\b(to serve|for serving|garnish|optional|to taste|for (?:mopping|dipping|drizzling|sprinkling))\b", re.I)
 
 PROTEIN_NAMES = {
     "poultry": [("turkey", "turkey"), ("", "chicken")],
@@ -96,7 +96,7 @@ def calculate(foods: list[Food], servings: int | None, minutes: int | None, meth
     fits = {
         "under_20": bool(minutes) and minutes <= 20,
         "under_30": bool(minutes) and minutes <= 30,
-        "few_ingredients": 0 < sum(not food.is_pantry for food in foods) <= FEW_INGREDIENTS,
+        "few_ingredients": 0 < sum(not food.is_pantry and "optional" not in (food.prep_note or "") for food in foods) <= FEW_INGREDIENTS,
         "high_protein": bool(kcal) and protein >= HIGH_PROTEIN_GRAMS and protein * 4 >= kcal * HIGH_PROTEIN_SHARE,
         "meat_free": bool(foods) and not any(food.contains_meat for food in foods),
         **{key: key in methods for key in METHODS},
@@ -125,9 +125,9 @@ def publish_checks(recipe, foods: list[Food], problems: list[str], used: set[str
         ("nutrition", "Nutrition can be calculated", "; ".join(problems)),
         ("confirmed", "All ingredients are confirmed", f"Not confirmed: {', '.join(unconfirmed)}" if unconfirmed else ""),
         ("used", "Every ingredient is used in a step", f"Not used: {', '.join(unused)}" if unused else ""),
-        ("photo", "There is a photo with its source",
-         "No photo" if not recipe.image_url else "" if own_photo or (recipe.image_credit and recipe.image_license) else
-         "The photo needs a credit and a licence"),
+        ("photo", "There is a thumbnail with its source",
+         "No thumbnail" if not recipe.image_url else "" if own_photo or (recipe.image_credit and recipe.image_license) else
+         "The thumbnail needs a credit and a licence"),
         ("base", "The base recipe is known", "" if recipe.source_url or recipe.origin == "own" else "No link to the base recipe"),
     ]
     return [{"key": key, "text": text, "ok": not problem, "problem": problem} for key, text, problem in checks]

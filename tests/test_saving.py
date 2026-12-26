@@ -127,3 +127,11 @@ async def test_photo_upload(api, tmp_path, monkeypatch):
     with Image.open(tmp_path / url.removeprefix("/media/")) as saved:
         assert saved.size == (1600, 800)
     assert (await api.post("/photos", files={"file": ("a.jpg", b"not a photo")})).status_code == 422
+
+
+async def test_a_recipe_opens_after_the_rules_changed(api, db):
+    detail = await recipe(api)
+    await db.execute(text("UPDATE recipes SET options = '{no_cook}', kcal = 1"))  # As older rules would have left it.
+    await db.commit()
+    again = await api.get(f"/recipes/{detail['id']}")
+    assert again.status_code == 200 and again.json()["calculated"] == detail["calculated"]

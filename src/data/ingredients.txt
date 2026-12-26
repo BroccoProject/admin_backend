@@ -108,6 +108,13 @@ risotto rice | Rice, white, short-grain, raw, unenriched | grain | | | | arborio
 couscous | Couscous, dry | grain | gluten | | |
 bulgur | Bulgur, dry | grain | gluten | | | bulgur wheat
 quinoa | Quinoa, uncooked | grain | | | |
+cooked white rice | Rice, white, long-grain, regular, enriched, cooked | grain | | | | cooked rice, leftover rice, leftover cooked rice, day-old rice, cold cooked rice, cooked jasmine rice, cooked basmati rice, cooked long grain rice, steamed rice, boiled rice
+cooked brown rice | Rice, brown, long-grain, cooked | grain | | | | leftover brown rice
+cooked quinoa | Quinoa, cooked | grain | | | |
+cooked egg noodles | Noodles, egg, enriched, cooked | grain | gluten, eggs | | |
+cooked rice noodles | Rice noodles, cooked | grain | | | |
+cooked lentils | Lentils, mature seeds, cooked, boiled, without salt | pulse | | | | cooked green lentils, cooked brown lentils
+cooked chicken | Chicken, broilers or fryers, meat only, cooked, roasted | poultry | | | m | cooked chicken breast, cooked shredded chicken, shredded cooked chicken, leftover chicken, rotisserie chicken, roast chicken
 rolled oats | Cereals, oats, regular and quick, not fortified, dry | grain | gluten | | d0.34 | oats, porridge oats, old-fashioned oats, old fashioned oats, quick oats
 polenta | Cornmeal, degermed, enriched, yellow | grain | | | | cornmeal
 pearl barley | Barley, pearled, raw | grain | gluten | | |

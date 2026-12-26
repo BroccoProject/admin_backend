@@ -3,21 +3,42 @@ import re
 
 from domain.recipes.amounts import DURATION, TEMPERATURE, numbers, plain, read_amount, read_other, read_temperature, read_time
 from domain.recipes.matching import tokens
-from services.pipeline.forms import CardsDraft, Facts
+from services.pipeline.forms import CardsDraft, Differences, Facts
 
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
+QUARTERS = {"25": "¼", "5": "½", "75": "¾"}
 LONGEST_COPY = 9  # words in a row
+# Problems in the text of the cards. AI can fix these, the others need a person.
+FIXABLE = ("cards", "copy", "compare")
+
+# What a sentence is about. Only what is left over has to be on the ingredient list.
+OTHER_WAY = re.compile(r"\b(instead|substitute|swap|or use|leftovers?|store|freeze)\b", re.I)
+OPTIONAL = re.compile(r"\b(optional(?:ly)?|if desired|if you(?:'d)? (?:like|want|prefer|wish)|you can also|feel free|to your liking|garnish|top with"
+                      r"|also (?:very |really )?(?:nice|good|great|delicious|tasty|lovely))\b", re.I)
+SERVING = re.compile(r"\bserved?\b.*\b(?:with|over|on|alongside|in)\b|\b(?:for mopping|goes (?:well|great) with|enjoy with)\b", re.I)
+
+
+def sentences(text: str) -> list[str]:
+    """Also where a page forgot the space after a full stop."""
+    return [s for s in re.split(r"(?<=[.!?])\s+|(?<=[a-z)][.!?])(?=[A-Z])", text) if s.strip()]
+
+
+def is_heading(step: str) -> bool:
+    """Some pages have a line such as "Cooking" between their steps. There is nothing to do in it."""
+    return len(step.split()) <= 3 and not re.search(r"[\d.!]", step)
 
 CHECKS = {
     "dish": ("The same dish is on at least 3 sites", "Code"),
     "quotes": ("Every quote is on the page and nothing is missing", "Code"),
     "numbers": ("Every number is in its quote", "Code"),
     "time": ("The time is close to the other recipes", "Code"),
+    "weight": ("Weights are without bones and liquid", "Code"),
+    "safety": ("Meat and fish reach a safe temperature", "Code"),
     "match": ("Every ingredient name is known", "Code"),
     "unlisted": ("The steps use nothing that is not listed", "Code"),
     "cards": ("Every time, temperature and ingredient is on a card", "Code"),
     "copy": ("The text is not too close to the page", "Code"),
-    "compare": ("Cards and page say the same", "AI, can only flag"),
+    "compare": ("Cards and page say the same", "AI"),
     "similar": ("There is no similar recipe in the library", "Code"),
 }
 
@@ -56,7 +77,7 @@ def fact_problems(facts: Facts, text: str, page: dict) -> list[dict]:
         if not any(_inside(f.quote, line) or _inside(line, f.quote) for f in facts.ingredients):
             found.append(problem("quotes", f"This ingredient was left out: '{line[:80]}'"))
     for number, line in enumerate(page.get("steps", []), 1):
-        if not any(_inside(f.quote, line) or _inside(line, f.quote) for f in facts.steps):
+        if not is_heading(line) and not any(_inside(f.quote, line) or _inside(line, f.quote) for f in facts.steps):
             found.append(problem("quotes", f"Step {number} of the page was left out"))
     for fact in facts.ingredients:
         if fact.amount and not numbers(fact.amount) <= numbers(fact.quote):
@@ -151,13 +172,26 @@ def card_problems(draft: CardsDraft, facts: dict) -> list[dict]:
             found.append(problem("cards", f"No card uses ingredient {index} ({item['name']})"))
     covered = {i for card in draft.cards for i in card.from_steps}
     for index in range(1, len(facts["steps"]) + 1):
-        if index not in covered:
+        if index not in covered and not is_heading(facts["steps"][index - 1]["quote"]):
             found.append(problem("cards", f"Step {index} of the page is on no card"))
     return found
+
+
+def real_differences(answer: Differences, ingredients: str, steps: str) -> list[dict]:
+    """AI has to show the sentence of the page that a card gets wrong. Without one, or when it is only an idea, there is no mistake."""
+    found = {}
+    for d in answer.differences:
+        sentence = d.page_sentence
+        proven = len(sentence.split()) >= 3 and (_inside(sentence, steps) or _inside(sentence, ingredients))
+        if proven and not OPTIONAL.search(sentence) and not SERVING.search(sentence):
+            found.setdefault((d.card, plain(sentence)), problem("compare", f"Card {d.card}: {d.problem}"))
+    return list(found.values())[:5]
 
 
 def fill_in(text: str, slots: dict[str, dict]) -> str:
     """Replace the placeholders. This is the only way a number gets into a card."""
     text = PLACEHOLDER.sub(lambda m: slots[m[1]]["label"] if m[1] in slots else "", text)
+    text = re.sub(r"\b(?:0|([1-9]\d*))?\.(25|5|75)(?=[\s-](?:tea|table|cup|pinch))", lambda m: (m[1] or "") + QUARTERS[m[2]], text)
+    text = re.sub(r"\b(\w{4,}) of ((?:[^.,;]|\.(?=\d)){1,20}) \1\b", r"\1 of \2", text)  # "cubes of 2 cm cubes"
     text = re.sub(r"\b(minutes?|seconds?|hours?|°C)(?:\s+(?:minutes?|seconds?|hours?|°C|degrees))+\b", r"\1", text)
     return re.sub(r"\s+([.,;:])", r"\1", re.sub(r"\s+", " ", text)).strip()

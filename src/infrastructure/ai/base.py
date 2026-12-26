@@ -24,6 +24,7 @@ class Question:
     prompt: str
     schema: dict
     web_search: bool = False
+    picture: bytes | None = None  # JPEG
 
 
 class TextProvider(Protocol):
