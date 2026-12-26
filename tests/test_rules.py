@@ -4,6 +4,7 @@ import pytest
 from domain.exceptions import InvalidInputError
 from domain.recipes.rules import Food, calculate
 from domain.recipes.units import to_grams, to_stored
+from domain.recipes.matching import Names, tokens, without_amount
 from services.ingredients.foods import all_foods, search_foods, starting_ingredients
 from services.recipes.videos import read_link
 
@@ -66,9 +67,21 @@ def test_meat_free():
 
 
 def test_starting_list_is_complete_and_has_no_double_names():
-    names = [n for i in starting_ingredients() for n in [i.name, *i.aliases]]
+    names = [words for i in starting_ingredients() for words in {tokens(n) for n in [i.name, *i.aliases]}]
     assert len(names) == len(set(names))
-    assert len(starting_ingredients()) > 300 and len(all_foods()) > 6000
+    assert len(starting_ingredients()) > 600 and len(all_foods()) > 6000
+
+
+@pytest.mark.parametrize("line, name", [
+    ("2 28 oz cans fire roasted tomatoes", "canned chopped tomatoes"), ("1 15-ounce can tomato sauce", "tomato sauce"), ("¾ cup + 2 tablespoons milk", "milk"),
+    ("3 pieces boneless, skinless chicken breast", "chicken breast"), ("1 cup 2% milk", "semi-skimmed milk"), ("1 lb 93% lean ground beef", "lean beef mince"),
+    ("Nonfat plain Greek yogurt", "fat-free greek yogurt"), ("250 g Boneless chicken thigh/breast", "chicken thigh"), ("1 tsp dry mustard", "mustard seeds"),
+    ("1/2 cup dry black beans", "dried black beans"), ("1 cup semi-sweet chocolate chips", "semisweet chocolate"), ("2 cups whole wheat flour", "wholewheat flour"), ("1 whole chicken (3 to 4 pounds)", "whole chicken"), ("2 tbsp olive or vegetable oil", "olive oil"),
+    ("juice of 1 lemon or lime", "lemon juice"), ("1 tbsp lemon or lime juice", "lemon juice"), ("rice or noodles", "white rice"), ("6 cups chicken or vegetable broth", "vegetable stock"),
+    ("1 cup Corn/potato flour", "cornflour"), ("4 potato buns", None), ("Salt and pepper", None),
+])
+def test_lines_of_real_recipes_find_the_right_ingredient(line, name):
+    assert Names.build((i.name, i.name, i.aliases) for i in starting_ingredients()).find(without_amount(line)) == name
 
 
 def test_food_search_prefers_raw_food():

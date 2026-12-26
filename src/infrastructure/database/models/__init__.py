@@ -16,6 +16,7 @@ from infrastructure.database.models.admin_auth.admin_profile import AdminProfile
 from infrastructure.database.models.admin_auth.access_request import AccessRequest
 from infrastructure.database.models.panel.imports import ImportBatch, ImportItem
 from infrastructure.database.models.panel.settings import AIAnswer, AppSetting, Connection, RecipeVersion
+from infrastructure.database.models.panel.sites import DishPreview, Site, SitePage
 from infrastructure.database.models.panel.step_photos import StepPhoto
 
 __all__ = [
@@ -44,6 +45,9 @@ __all__ = [
     "ImportBatch",
     "ImportItem",
     "StepPhoto",
+    "Site",
+    "SitePage",
+    "DishPreview",
     "AdminProfile",
     "AccessRequest",
 ]

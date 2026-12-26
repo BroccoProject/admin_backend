@@ -114,15 +114,24 @@ class RecipeService:
         return await self.detail(recipe_id)
 
     async def delete(self, recipe_id: UUID) -> None:
-        recipe = await self.repository.get(recipe_id)
-        maps = (await self.db.execute(select(Category.title).join(RoadmapNode).where(RoadmapNode.recipe_id == recipe_id))).scalars().all()
-        if maps:
-            raise InvalidInputError(f"Take the dish off these roadmaps first: {', '.join(maps)}.")
-        await self.db.delete(recipe)
+        await self.repository.get(recipe_id)
+        if kept := (await self.delete_many([recipe_id]))["kept"]:
+            raise InvalidInputError(f"Take the dish off these roadmaps first: {', '.join(kept[0]['roadmaps'])}.")
+
+    async def delete_many(self, ids: list[UUID]) -> dict:
+        """Dishes on a roadmap stay, because the roadmap would get a hole. The answer names them."""
+        maps: dict[UUID, list[str]] = {}
+        for recipe_id, title in await self.db.execute(
+                select(RoadmapNode.recipe_id, Category.title).join(Category).where(RoadmapNode.recipe_id.in_(ids)).order_by(Category.title)):
+            maps.setdefault(recipe_id, []).append(title)
+        names = dict((await self.db.execute(select(Recipe.id, Recipe.title).where(Recipe.id.in_(ids)).order_by(Recipe.title))).all())
+        gone = [recipe_id for recipe_id in names if recipe_id not in maps]
+        await self.db.execute(delete(Recipe).where(Recipe.id.in_(gone)))
         await self.db.commit()
-        await self.admin_db.execute(delete(RecipeVersion).where(RecipeVersion.recipe_id == recipe_id))
-        await self.admin_db.execute(delete(StepPhoto).where(StepPhoto.recipe_id == recipe_id))
+        for model in (RecipeVersion, StepPhoto):
+            await self.admin_db.execute(delete(model).where(model.recipe_id.in_(gone)))
         await self.admin_db.commit()
+        return {"deleted": len(gone), "kept": [{"title": names[i], "roadmaps": maps[i]} for i in names if i in maps]}
 
     async def versions(self, recipe_id: UUID) -> list[dict]:
         rows = await self.admin_db.execute(

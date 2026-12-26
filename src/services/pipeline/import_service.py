@@ -15,7 +15,7 @@ from domain.recipes.models import RecipeInput
 from domain.recipes.rules import Food
 from domain.taxonomy import OPTIONS
 from infrastructure.ai.base import AIError
-from infrastructure.database.models import AppSetting, ImportBatch, ImportItem, Ingredient, Recipe, RecipeVersion
+from infrastructure.database.models import AppSetting, ImportBatch, ImportItem, Ingredient, Recipe, RecipeIngredient, RecipeVersion
 from services.ingredients.ingredient_service import IngredientService
 from services.pipeline import forms
 from services.pipeline.checks import CHECKS, FIXABLE
@@ -44,7 +44,7 @@ class ImportService:
         self.recipes = RecipeService(db, admin_db)
 
     # Adding
-    async def start(self, lines: list[str], option: str | None, by: str) -> UUID:
+    async def start(self, lines: list[str], option: str | None, by: str, sites: list[str] | None = None) -> UUID:
         lines = list(dict.fromkeys(re.sub(r"\s+", " ", line).strip() for line in lines if line.strip()))
         if not lines:
             raise InvalidInputError("Enter at least one dish name or link.")
@@ -53,9 +53,11 @@ class ImportService:
         items = []
         for position, line in enumerate(lines):
             link = line if re.match(r"https?://\S+$", line, re.I) else None
+            if re.fullmatch(r"(?:https?://)?[\w-]+(?:\.[\w-]+)+/?", line, re.I):
+                raise InvalidInputError(f"{line} is a whole website. Add it under 'Dishes from websites'.")
             if not link and len(line) > 100:
                 raise InvalidInputError(f"Line {position + 1} is too long for a dish name. Use 'Paste recipe text' for a whole recipe.")
-            items.append(ImportItem(position=position, name=name_from_link(link) if link else line, link=link))
+            items.append(ImportItem(position=position, name=name_from_link(link) if link else line, link=link, results={"sites": sites} if sites else {}))
         dishes = f"{len(items)} dishes" if len(items) > 1 else items[0].name
         return await self._add(f"{OPTIONS[option]}, {dishes}" if option in OPTIONS else dishes, items, by)
 
@@ -145,7 +147,7 @@ class ImportService:
         if item.status == "skipped":
             results["anyway"] = True
         elif "base" not in results:  # Look for other pages.
-            results = {k: v for k, v in results.items() if k == "anyway"}
+            results = {k: v for k, v in results.items() if k in ("anyway", "sites")}
         item.results, item.status, item.message, item.attempts, item.not_before = results, "waiting", None, 0, None
         await self.admin_db.commit()
 
@@ -191,7 +193,7 @@ class ImportService:
                 open_by_check.setdefault(p["check"], []).append(p["text"])
         return {
             "id": item.id, "recipe": recipe, "problems": [{**p, "fixable": p["check"] in FIXABLE} for p in item.problems],
-            "base": {k: results["base"]["page"].get(k) for k in ("url", "site", "title")}, "others": results["base"]["others"],
+            "base": {k: results["base"]["page"].get(k) for k in ("url", "site", "title", "kcal", "protein")}, "others": results["base"]["others"],
             "cards": [card(i, s) for i, s in enumerate(data.steps)], "ingredients": [ingredient(line) for line in data.ingredients],
             "photos": results["photos"]["candidates"],
             "checks": [{"text": text, "by": by, "ok": key not in open_by_check, "problem": "; ".join(open_by_check.get(key, []))}
@@ -200,11 +202,38 @@ class ImportService:
 
     async def solve(self, item_id: UUID, key: str) -> None:
         item = await self._item(item_id)
+        items = [item]
         for problem in item.problems:
             if problem["key"] == key and not problem["solved"] and problem.get("alias"):
                 await IngredientService(self.db).add_alias(UUID(problem["ingredient_id"]), problem["alias"])
-        item.problems = [{**p, "solved": p["solved"] or p["key"] == key} for p in item.problems]
+                # The answer is the same for every recipe that has this question.
+                items = (await self.admin_db.execute(select(ImportItem).where(ImportItem.status == "review"))).scalars().all()
+        for each in items:
+            each.problems = [{**p, "solved": p["solved"] or p["key"] == key} for p in each.problems]
         await self.admin_db.commit()
+
+    async def new_ingredients(self) -> list[dict]:
+        """Everything about ingredients that a person has to confirm, once for all waiting recipes, with the words of the pages."""
+        items = (await self.admin_db.execute(
+            select(ImportItem).where(ImportItem.status == "review").order_by(ImportItem.finished_at))).scalars().all()
+        used: dict[UUID, set[str]] = {}
+        for recipe_id, ingredient_id in (await self.db.execute(select(RecipeIngredient.recipe_id, RecipeIngredient.ingredient_id).where(
+                RecipeIngredient.recipe_id.in_([i.recipe_id for i in items])))).all():
+            used.setdefault(recipe_id, set()).add(str(ingredient_id))
+        rows: dict[tuple, dict] = {}
+        for item in items:
+            asked = {p["ingredient_id"]: p for p in item.problems if p.get("alias") and not p["solved"]}
+            for line in item.results["match"]["lines"]:
+                if line["ingredient_id"] not in used.get(item.recipe_id, ()):
+                    continue  # Removed by hand.
+                question = asked.get(line["ingredient_id"])
+                row = rows.setdefault((line["ingredient_id"], question and question["key"]), {
+                    "quotes": [], "recipes": [], "alias": question and question["alias"], "key": question and question["key"], "item": item.id, "recipe_id": item.recipe_id})
+                row["quotes"] += [q for q in line["quotes"] if q not in row["quotes"]]
+                row["recipes"].append(item.name)
+        known = {str(i.id): i for i in (await self.db.execute(select(Ingredient).where(Ingredient.id.in_({UUID(key) for key, _ in rows})))).scalars()}
+        return [{**row, **{k: getattr(known[key], k) for k in ("id", "name", "confirmed", "matched_to", "kcal", "protein_g", "allergens", "food_group")}}
+                for (key, question), row in rows.items() if question or not known[key].confirmed]
 
     async def find_photos(self, item_id: UUID, words: str) -> None:
         item = await self._item(item_id)

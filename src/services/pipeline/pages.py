@@ -1,8 +1,10 @@
-"""Reads recipe pages. A site that does not allow it is left alone."""
+"""Reads recipe pages and the page lists of sites. A site that does not allow it is left alone."""
 import asyncio
+import html as html_text
 import ipaddress
 import re
 import socket
+import zlib
 from collections import defaultdict
 from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
@@ -13,7 +15,14 @@ from recipe_scrapers import scrape_html
 AGENT = "recipe-page-reader"
 HEADERS = {"User-Agent": f"{AGENT}/1.0", "Accept": "text/html", "Accept-Language": "en"}
 MAX_BYTES = 5_000_000
+MAX_LIST_BYTES = 30_000_000
+MAX_LISTS = 40
 SECONDS_BETWEEN_REQUESTS = 2
+LONGEST_PAUSE = 10
+# A site that names one of these in its robots.txt does not want Claude to use its pages, so Claude does not get them from us either.
+CLAUDE = ("ClaudeBot", "Claude-User", "Claude-SearchBot", "Claude-Web", "anthropic-ai")
+NO_RECIPES = re.compile(r"image|video|categor|tag|author|product|stor(?:y|ies)|news|event|local", re.I)
+RECIPES = re.compile(r"post|recipe|article", re.I)
 
 
 class PageError(Exception):
@@ -41,10 +50,10 @@ class PageReader:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
         self.client = httpx.AsyncClient(timeout=15, headers=HEADERS, transport=transport)
         self.check_address = transport is None
-        self._robots: dict[str, RobotFileParser] = {}
+        self._robots: dict[str, tuple[RobotFileParser, PageError | None]] = {}
         self._one_per_site: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
-    async def _get(self, url: str) -> tuple[str, str]:
+    async def _get(self, url: str, most: int = MAX_BYTES) -> tuple[str, str]:
         for _ in range(6):
             if self.check_address:
                 await refuse_private(url)
@@ -56,37 +65,88 @@ class PageReader:
                     if response.is_error:
                         raise PageError(f"The site refused ({response.status_code})" if response.status_code in (401, 402, 403, 429, 451)
                                         else f"The page does not work ({response.status_code})")
-                    content = b""
+                    content = bytearray()
                     async for part in response.aiter_bytes():
                         content += part
-                        if len(content) > MAX_BYTES:
+                        if len(content) > most:
                             raise PageError("The page is too large")
+                    if content.startswith(b"\x1f\x8b"):  # A packed page list.
+                        content = zlib.decompressobj(31).decompress(content, most)
                     return url, content.decode(response.charset_encoding or "utf-8", "replace")
-            except httpx.HTTPError:
+            except (httpx.HTTPError, zlib.error):
                 raise PageError("The site does not answer") from None
         raise PageError("The page sends us in circles")
 
-    async def _allowed(self, url: str) -> bool:
+    async def _rules(self, url: str) -> tuple[RobotFileParser, PageError | None]:
+        """The robots.txt of a site, and why it could not be read."""
         parts = urlsplit(url)
         root = f"{parts.scheme}://{parts.netloc}"
         if root not in self._robots:
-            rules = RobotFileParser()
+            rules, problem = RobotFileParser(), None
             try:
                 rules.parse((await self._get(f"{root}/robots.txt"))[1].splitlines())
             except PageError as error:
                 # No such file means that everything is allowed. A refusal means the opposite.
                 rules.parse(["User-agent: *", "Disallow: /"] if "refused" in str(error) else [])
-            self._robots[root] = rules
-        return self._robots[root].can_fetch(AGENT, url)
+                problem = error
+            self._robots[root] = rules, problem
+        return self._robots[root]
+
+    async def _check(self, url: str) -> RobotFileParser:
+        rules, _ = await self._rules(url)
+        if not rules.can_fetch(AGENT, url):
+            raise PageError("The site does not allow automated reading")
+        if not all(rules.can_fetch(name, url) for name in CLAUDE):
+            raise PageError("The site does not allow Claude")
+        return rules
+
+    async def _pause(self, rules: RobotFileParser) -> None:
+        wished = min(float(rules.crawl_delay(AGENT) or 0), LONGEST_PAUSE)
+        await asyncio.sleep(max(SECONDS_BETWEEN_REQUESTS, wished) if self.check_address else 0)
 
     async def read(self, url: str) -> dict:
         """The recipe on a page, as the page itself describes it for search engines."""
         async with self._one_per_site[site_of(url)]:
-            if not await self._allowed(url):
-                raise PageError("The site does not allow automated reading")
+            rules = await self._check(url)
             final, html = await self._get(url)
-            await asyncio.sleep(SECONDS_BETWEEN_REQUESTS if self.check_address else 0)
+            await self._pause(rules)
         return await asyncio.to_thread(extract, html, final)
+
+    async def page_list(self, site: str) -> list[str]:
+        """The addresses of all pages that a site lists for search engines. No recipe is opened."""
+        root = f"https://{site}"
+        async with self._one_per_site[site]:
+            self._robots.pop(root, None)  # The user may read a site again because its rules changed.
+            rules, problem = await self._rules(root)
+            if problem and "refused" not in str(problem) and "does not work" not in str(problem):
+                raise problem
+            await self._check(f"{root}/a-recipe/")
+            waiting = list(rules.site_maps() or [f"{root}/sitemap_index.xml", f"{root}/sitemap.xml"])
+            seen, pages = set(), []
+            while waiting and len(seen) < MAX_LISTS:
+                url = waiting.pop(0)
+                if url in seen or site_of(url) != site:
+                    continue
+                seen.add(url)
+                await self._pause(rules)
+                try:
+                    _, text = await self._get(url, MAX_LIST_BYTES)
+                except PageError:
+                    continue
+                entries = [html_text.unescape(e) for e in re.findall(r"<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]+)", text)]
+                if "<sitemapindex" in text[:2000]:
+                    useful = [e for e in entries if not NO_RECIPES.search(urlsplit(e).path)]
+                    waiting = ([e for e in useful if RECIPES.search(urlsplit(e).path)] or useful) + waiting
+                else:
+                    pages += [e for e in entries if site_of(e) == site]
+        if not pages:
+            raise PageError("The site has no page list that we can read")
+        return list(dict.fromkeys(pages))
+
+
+def first_number(text: object) -> float | None:
+    found = re.search(r"\d+(?:\.\d+)?", str(text or ""))
+    return float(found[0]) if found else None
 
 
 def extract(html: str, url: str) -> dict:
@@ -101,7 +161,8 @@ def extract(html: str, url: str) -> dict:
         except Exception:
             return None
 
-    tidy = [re.sub(r"\s+", " ", line).strip() for line in get("ingredients") or []]
+    # Some sites put the box that readers can tick into the text: "▢ 1 teaspoon salt".
+    tidy = [re.sub(r"^[^\w(¼-¾⅐-⅞]+", "", re.sub(r"\s+", " ", line)).strip() for line in get("ingredients") or []]
     steps = [re.sub(r"\s+", " ", line).strip() for line in get("instructions_list") or []]
     if len(steps) == 1:  # Everything in one paragraph.
         steps = [s for s in re.split(r"(?<=[.!])\s+(?=[A-Z])", steps[0]) if s]
@@ -113,7 +174,8 @@ def extract(html: str, url: str) -> dict:
         "url": url, "site": site_of(url), "title": re.sub(r"\s+", " ", get("title") or "").strip(),
         "ingredients": [line for line in dict.fromkeys(tidy) if line], "steps": [s for s in steps if s],
         "servings": int(servings[0]) if servings else None, "minutes": int(minutes) if minutes else None,
-        "ratings": int(get("ratings_count") or 0),
+        "ratings": int(get("ratings_count") or 0), "category": str(get("category") or ""),
+        "protein": first_number((get("nutrients") or {}).get("proteinContent")), "kcal": first_number((get("nutrients") or {}).get("calories")),
     }
     if len(result["ingredients"]) < 2 or len(result["steps"]) < 2:
         raise PageError("The recipe on this page is not complete")

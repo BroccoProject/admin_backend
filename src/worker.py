@@ -15,6 +15,7 @@ from infrastructure.ai.base import AIBadAnswer, AILimitReached, AIUnavailable
 from infrastructure.database.connection import AsyncSessionLocal
 from infrastructure.database.connection_admin import AsyncAdminSessionLocal, engine_admin
 from infrastructure.database.models import AppSetting, ImportBatch, ImportItem
+from services.pipeline.catalogue import CatalogueReader
 from services.pipeline.import_service import started_today
 from services.pipeline.pages import PageReader
 from services.pipeline.photos import PhotoFinder
@@ -52,7 +53,7 @@ class Worker:
                 await db.execute(update(ImportItem).where(ImportItem.status == "running").values(status="waiting"))
                 await db.commit()
             log.info("Waiting for recipes.")
-            others = [asyncio.create_task(t) for t in (self.make_photos(), self.find_thumbnails())]  # Kept, otherwise Python may throw them away.
+            others = [asyncio.create_task(t) for t in (self.make_photos(), self.find_thumbnails(), self.read_sites())]  # Kept, otherwise Python may throw them away.
             tasks: set[asyncio.Task] = set()
             seen = None
             while True:
@@ -87,6 +88,17 @@ class Worker:
             except Exception:  # For example the database is away for a moment.
                 log.exception("Thumbnails")
             await asyncio.sleep(PHOTO_WAIT)
+
+    async def read_sites(self) -> None:
+        """Keeps the list of dishes of the saved sites ready. It needs no AI, so it does not wait for the Claude limit."""
+        catalogue = CatalogueReader(AsyncSessionLocal, AsyncAdminSessionLocal, self.pages)
+        while True:
+            try:
+                wait = 0 if await catalogue.next() else 5
+            except Exception:  # For example the database is away for a moment.
+                log.exception("Recipe sites")
+                wait = 30
+            await asyncio.sleep(wait)
 
     async def missing_thumbnails(self) -> None:
         """Searches again for drafts that got no photo because the photo service was busy."""
@@ -180,6 +192,7 @@ class Worker:
                 item.status, item.message = "waiting" if again else "failed", f"Something went wrong in the panel: {type(error).__name__}: {error}"[:300]
                 item.not_before = now() + timedelta(seconds=20 * item.attempts)
             await db.commit()
+            Pipeline.bases.pop(item_id, None)
 
 
 if __name__ == "__main__":

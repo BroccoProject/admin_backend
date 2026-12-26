@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.dependencies.db import get_admin_db, get_db
 from infrastructure.database.connection_admin import AsyncAdminSessionLocal
 from services.ingredients.ingredient_service import IngredientService
+from services.pipeline.catalogue import CatalogueService
 from services.pipeline.import_service import ImportService
 from services.pipeline.photos import PhotoFinder
 from services.recipes.recipe_service import RecipeService
@@ -26,6 +27,10 @@ def get_technique_service(db: AsyncSession = Depends(get_db)) -> TechniqueServic
 def get_import_service(db: AsyncSession = Depends(get_db), admin_db: AsyncSession = Depends(get_admin_db),
                        settings: SettingsService = Depends(get_settings_service)) -> ImportService:
     return ImportService(db, admin_db, settings, PhotoFinder())
+
+def get_catalogue_service(db: AsyncSession = Depends(get_db), admin_db: AsyncSession = Depends(get_admin_db),
+                          settings: SettingsService = Depends(get_settings_service)) -> CatalogueService:
+    return CatalogueService(db, admin_db, settings)
 
 def get_roadmap_service(db: AsyncSession = Depends(get_db), settings: SettingsService = Depends(get_settings_service)) -> RoadmapService:
     return RoadmapService(db, settings)

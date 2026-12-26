@@ -28,6 +28,10 @@ class Words(BaseModel):
     words: str = Field(min_length=2, max_length=100)
 
 
+class Chosen(BaseModel):
+    ids: list[UUID] = Field(min_length=1, max_length=1000)
+
+
 @router.get("/overview", dependencies=[CanReadRecipes])
 async def overview(service: RecipeService = Depends(get_recipe_service)):
     return await service.overview()
@@ -43,6 +47,11 @@ async def list_recipes(search: str = "", option: str = "", status: str = "", sor
 @router.post("/recipes")
 async def create_recipe(new: NewRecipe, user: AdminUser = CanWriteRecipes, service: RecipeService = Depends(get_recipe_service)):
     return {"id": await service.create(RecipeInput(title=new.title), origin="own", by=user.email)}
+
+
+@router.post("/recipes/delete", dependencies=[CanDeleteRecipes])
+async def delete_recipes(chosen: Chosen, service: RecipeService = Depends(get_recipe_service)):
+    return await service.delete_many(chosen.ids)
 
 
 @router.get("/recipes/{recipe_id}", dependencies=[CanReadRecipes])

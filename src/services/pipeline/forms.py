@@ -84,6 +84,27 @@ food_entry: the number of the entry with the same nutrition, raw and plain unles
 Never choose something only because the words look alike: "chicken broth" is not chicken."""
 
 
+class WrongLine(BaseModel):
+    line: int
+    kind: Literal["another food", "wrong weight", "not all of it is eaten"]
+    eaten_grams: float
+    why: str
+
+
+class WrongLines(BaseModel):
+    wrong: list[WrongLine]
+
+
+COMPARE_NUTRITION = """We calculated the nutrition of a recipe from its ingredient list, and the recipe page gives other numbers. Find out if one of our lines is wrong.
+Every line has the words of the page, the food we used, the weight we counted for the whole recipe, and what that adds to one portion.
+Report a line only if you are sure: we used another food than the page means, the weight cannot be right for the words of the page,
+or most of it is not eaten, such as oil for deep frying.
+Often our lines are right and the page is off, because it counts other portions, leaves something out or guesses. Then return an empty list.
+Do not report small differences between brands or cuts.
+eaten_grams: how many grams of it people eat in the whole recipe, your best estimate.
+why: one short sentence in simple English that says what is wrong, for example "One whole baguette weighs about five times as much"."""
+
+
 class CardDraft(BaseModel):
     title: str
     text: str

@@ -3,7 +3,7 @@ import re
 import unicodedata
 from fractions import Fraction
 
-from domain.recipes.units import CONVERSIONS, to_stored
+from domain.recipes.units import CONVERSIONS, ML, to_stored
 
 WORDS = {word: value for value, word in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve".split())} | {"half": 0.5, "a": 1, "an": 1, "dozen": 12}
@@ -15,6 +15,7 @@ RANGE = rf"({NUMBER})(?:\s*(?:-|to|or)\s*({NUMBER}))?"
 UNIT = "|".join(sorted((re.escape(unit) for unit in CONVERSIONS if unit), key=len, reverse=True))
 WEIGHT = re.compile(rf"{RANGE}[\s-]*(g|grams?|kg|ml|l|lit(?:er|re)s?|oz|ounces?|lbs?|pounds?|fl oz|fluid ounces?)\b\.?")
 METRIC = {"g", "ml"}
+TWO_AMOUNTS = re.compile(rf"({NUMBER})\s*({UNIT})\b\.?\s*(?:plus|\+|and|&)\s*({NUMBER})\s*({UNIT})\b")
 
 
 def plain(text: str) -> str:
@@ -38,10 +39,16 @@ def numbers(text: str) -> set[float]:
     return found | {float(WORDS[w]) for w in re.findall(r"[a-z]+", text) if w in WORDS and w not in ("a", "an", "one", "half")}
 
 
+# "A few tablespoons parsley" and "a drizzle of oil" say no number, and "a" is not 1 here.
+VAGUE = re.compile(r"^(?:an? )?(?:few|little|bit|drizzle|splash|sprinkle|sprinkling|touch|some|several)\b", re.I)
+
+
 def _words_to_numbers(text: str) -> str:
+    text = re.sub(r"^a couple(?: of)?\b", "2", text)
     text = re.sub(r"^(?:about|around|approximately|approx\.?|roughly|scant|heaped|heaping|generous|level)\s+", "", text)
     text = re.sub(r"^half (?:an? )?", "1/2 ", text)
     text = re.sub(r"^(a|an|one) half\b", "1/2", text)
+    text = re.sub(rf"^({NUMBER}) whole (?={UNIT})", r"\1 ", text)  # 1 whole bunch
     text = re.sub(r"^(?:an? )?(pinch|dash|handful|knob|bunch)(?=es|s|\b)", r"1 \1", text)
     first = re.match(r"([a-z]+)\s", text)
     return f"{WORDS[first[1]]} {text[first.end():]}" if first and first[1] in WORDS else text
@@ -49,20 +56,32 @@ def _words_to_numbers(text: str) -> str:
 
 def read_amount(line: str) -> tuple[float, str] | None:
     """Amount and stored unit of an ingredient line, or None when the line does not say it clearly."""
+    if VAGUE.match(plain(line)):
+        return None
     text = _words_to_numbers(plain(line))
     start = re.match(rf"(?:juice|zest|zest and juice) of {RANGE}", text)
     if start:
         return number(start[1]), "piece"
+    if both := TWO_AMOUNTS.match(text):  # 1 cup plus 2 tablespoons
+        first, second = to_stored(number(both[1]), both[2]), to_stored(number(both[3]), both[4])
+        if first and second and first[1] == second[1]:
+            return round(first[0] + second[0], 2), first[1]
+        if first and second and {first[1], second[1]} <= ML.keys():
+            return float(round(first[0] * ML[first[1]] + second[0] * ML[second[1]])), "ml"
+    if whole := re.match(rf"{WEIGHT.pattern}[\s-]*(?:{CONTAINERS})\b", text):  # 15 ounce can black beans
+        return _times(1, whole[1], whole[3])
     start = re.match(rf"{RANGE}\s*", text)
     if not start:
         return None
     count, rest = number(start[1]), text[start.end():]
+    if re.match(r"sticks?\b.*\b(?:butter|margarine)\b", rest):  # A stick of butter in the USA. A stick of celery is a piece.
+        return round(count * 113.4), "g"
 
     several = re.match(rf"x\s*{WEIGHT.pattern}", rest)
     if several:
         return _times(count, several[1], several[3])
     unit = re.match(rf"-?({UNIT})\b\.?(?!-)", rest)
-    size = re.match(rf"\(?\s*{WEIGHT.pattern}\)?[\s-]*(?:\w+\s+){{0,2}}?(?:{CONTAINERS})\b", rest)
+    size = re.match(rf"\(?\s*{WEIGHT.pattern}(?:\s+each)?\)?[\s-]*(?:\w+\s+){{0,2}}?(?:{CONTAINERS})\b", rest)
     if size:  # 2 (400 g) cans, 1 14-ounce can
         return _times(count, size[1], size[3])
     if re.match(rf"(?:\w+\s+){{0,2}}?(?:{CONTAINERS})\b", rest) and not (unit and unit[1] in ("g", "oz")):
@@ -179,14 +198,26 @@ def read_temperature(text: str) -> tuple[int, str] | None:
     return round(celsius), f"{round(celsius)} °C"
 
 
-def read_other(text: str) -> str | None:
-    """Sizes and counts such as "1-inch cubes". Inches become centimetres."""
+def in_centimetres(text: str) -> str:
+    """Inches become centimetres. "9x13" and "9 by 13" baking dishes are always in inches."""
     def metric(match: re.Match) -> str:
         values = [f"{number(n) * 2.54:.1f}".removesuffix(".0") if number(n) * 2.54 < 10 else f"{number(n) * 2.54:.0f}"
                   for n in (match[1], match[2]) if n]
         values = [str(round(float(v) * 2) / 2).removesuffix(".0") or "0.5" for v in values]
         return "–".join(dict.fromkeys(values)) + " cm"
 
-    text = re.sub(rf"{RANGE}[\s-]*(?:inch(?:es)?\b|\"|in\b)", metric, plain(text))
+    def both(match: re.Match) -> str:
+        sides, inches = [int(match[1]), int(match[2])], re.search(r"inch|\"", match[0])
+        return " x ".join(f"{side * 2.54:.0f}" for side in sides) + " cm" if all(5 <= side <= 18 for side in sides) and (inches or not known) else match[0]
+
+    text = plain(text)
+    known = re.search(r"\d\s*(?:cm|centimet)", text)
+    text = re.sub(r"\b(\d{1,2})[\s-]*(?:inch(?:es)?|\")?\s*(?:x|by|×)\s*(\d{1,2})\b(?:[\s-]*(?:inch(?:es)?\b|\"))?", both, text)
+    return re.sub(rf"{RANGE}[\s-]*(?:inch(?:es)?\b|\"|in\b)", metric, text)
+
+
+def read_other(text: str) -> str | None:
+    """Sizes and counts such as "1-inch cubes"."""
+    text = in_centimetres(text)
     text = re.sub(r"\d+/\d+", lambda m: f"{number(m[0]):.2f}".rstrip("0"), text)
     return text if numbers(text) or re.search(r"\d", text) else None

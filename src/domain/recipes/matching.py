@@ -10,7 +10,8 @@ DESCRIBING = set("""
 fresh freshly large small medium big thick thin whole ripe raw organic free range free-range good quality best boneless skinless bone-in
 skin-on skinned trimmed lean chopped diced minced sliced grated shredded crushed cubed peeled halved quartered torn picked washed rinsed
 drained cooked uncooked cold warm hot room temperature softened melted finely roughly coarsely thinly very of the a an or and to taste for
-serving garnish optional about plus more extra divided at into cut pieces piece bite-sized bite sized chunks strips cubes rounds wedges
+serving garnish optional about plus more extra divided pitted cracked crumbled shaved squeezed toasted unsweetened heaping scant heaped lightly loosely prepared
+beaten unbleached filtered cored seeded deseeded creamy smooth medium-sized ribbed old fashioned block link links filets filet at into cut pieces piece bite-sized bite sized chunks strips cubes rounds wedges
 fillets fillet florets leaves leaf sprigs sprig stalks stalk cloves clove heads head ears ear sticks stick slices slice bunch handful pinch
 your favorite favourite choice low sodium low-sodium reduced reduced-sodium unsalted salted fine sea kosher flaky table coarse ground
 virgin extra-virgin light pure plain regular all natural full fat full-fat store-bought homemade leftover day-old frozen thawed defrosted
@@ -26,7 +27,13 @@ how make made high protein low carb amazing most good great famous copycat bette
 """.split())
 
 
+# Only the s goes. Not "cooky" like "berries" and "berry", and not "olif" like "leaves" and "leaf".
+ONLY_S = {"cookies", "brownies", "blondies", "smoothies", "veggies", "olives", "chives", "cloves", "endives"}
+
+
 def singular(word: str) -> str:
+    if word in ONLY_S:
+        return word[:-1]
     if len(word) > 4 and word.endswith("oes"):
         return word[:-2]
     if len(word) > 4 and word.endswith("ies"):
@@ -37,7 +44,7 @@ def singular(word: str) -> str:
 
 
 def tokens(text: str) -> tuple[str, ...]:
-    return tuple(singular(w) for w in re.findall(r"[a-zà-ÿ]+", plain(text)))
+    return tuple(singular(w) for w in re.findall(r"\d+(?=%)|[a-zà-ÿ]+", plain(text)))
 
 
 SPELLINGS = {"lasagna": "lasagne", "chili": "chilli", "chile": "chilli", "omelet": "omelette", "yoghurt": "yogurt", "stirfry": "stir", "stirfried": "stir",
@@ -47,6 +54,14 @@ SPELLINGS = {"lasagna": "lasagne", "chili": "chilli", "chile": "chilli", "omelet
 def dish_words(name: str) -> set[str]:
     words = {SPELLINGS.get(w, w) for w in tokens(name) if w not in STOP and singular(w) not in {singular(s) for s in STOP}}
     return words or set(tokens(name))
+
+
+def alike(a: set[str], b: set[str]) -> bool:
+    """Are two dishes too close to have both? Wings and a whole chicken from the air fryer are not."""
+    machine = {"air", "fryer"}
+    if machine <= a and machine <= b:
+        a, b = a - machine or a, b - machine or b
+    return len(a & b) / len(a | b) >= 0.6
 
 
 def same_name(wanted: str, title: str) -> bool:
@@ -76,22 +91,32 @@ class Names:
 
     def find(self, name: str) -> object | None:
         """The ingredient with this name, or None. "boneless chicken breast" is chicken breast, "chicken stock" is not chicken."""
-        # "canola or vegetable oil": any of the choices is fine.
-        return next((key for part in re.split(r"\s+or\s+", plain(name)) if (key := self._find(part)) is not None), None)
+        # "canola or vegetable oil": any of the choices is fine. What is in brackets only describes: "1 pepper (red, yellow or orange)".
+        choices = re.split(r"\s+(?:and/)?or\s+|(?<=[a-z])/(?=[a-z])", re.sub(r"\(.*?(?:\)|$)", " ", plain(name)))
+        for part, following in zip(choices, [*choices[1:], ""]):
+            if (key := self._find(part)) is not None:
+                # "olive or vegetable oil" is olive oil and not olives. "rice or noodles" stays rice.
+                shared = tokens(following.split(",")[0])
+                longer = self._find(f"{part} {shared[-1]}") if len(shared) > 1 else None
+                return key if longer is None else longer
+        return None
 
     def _find(self, name: str) -> object | None:
-        words = tokens(re.sub(r"\(.*?\)", " ", plain(name)).split(",")[0])
+        parts = IN_WATER.sub("", name).split(",")
+        while len(parts) > 1 and all(self._can_be_dropped(w) for w in tokens(parts[0])):  # "boneless, skinless chicken breast"
+            parts.pop(0)
+        words = tokens(parts[0])
         for size in range(len(words), 0, -1):
             for start in range(len(words) - size + 1):
                 key = self.by_words.get(words[start:start + size])
                 rest = words[:start] + words[start + size:]
                 if key is not None and all(self._can_be_dropped(w) for w in rest):
                     return key
-        return None
+        return self.by_words.get(tuple(w for w in words if not self._can_be_dropped(w)))  # "nonfat plain Greek yogurt"
 
     @staticmethod
     def _can_be_dropped(word: str) -> bool:
-        return word in DESCRIBING_SINGULAR and word not in CHANGING
+        return word.isdigit() or word in DESCRIBING_SINGULAR and word not in CHANGING  # The number is from "93% lean beef mince".
 
     def in_text(self, text: str) -> dict[object, tuple[str, ...]]:
         """Every ingredient that is named somewhere in a text. The longest name wins, so "peanut butter" is not butter."""
@@ -108,6 +133,7 @@ class Names:
         return found
 
 
+IN_WATER = re.compile(r"\s+in (?:(?:its|their|own|natural|salted|spring) )*(?:water|brine|juices?)\b")  # A can of tuna or beans.
 DESCRIBING_SINGULAR = {singular(part) for word in DESCRIBING for part in word.split("-")}
 
 
@@ -124,6 +150,10 @@ def without_amount(line: str) -> str:
     """The rest of an ingredient line, for comparing pages before AI has read them."""
     text = plain(line)
     text = re.sub(r"\(.*?\)", " ", text)
-    text = re.sub(rf"^(?:{NUMBER}|[-/x–\s]|to\b)+", "", text)
-    text = re.sub(rf"^(?:{UNIT}|{CONTAINERS})\b\.?\s*(?:of\s+)?", "", text)
+    for _ in range(4):  # "2 28 oz cans tomatoes", "1 cup + 2 tablespoons milk". The 2 of "2% milk" stays.
+        shorter = re.sub(rf"^(?:(?!\d+(?:\.\d+)?\s*%){NUMBER}|[-/x–+\s]|(?:to|plus|heaping|scant|half (?:of )?an?)\b)+", "", text)
+        shorter = re.sub(rf"^(?!whole\b)(?:{UNIT}|{CONTAINERS})\b\.?\s*(?:of\s+)?", "", shorter)
+        if shorter == text:
+            break
+        text = shorter
     return text.strip()

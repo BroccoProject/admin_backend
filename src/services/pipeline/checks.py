@@ -1,7 +1,7 @@
 """Compares what AI wrote with the page. Only code, so the same input always gives the same result."""
 import re
 
-from domain.recipes.amounts import DURATION, TEMPERATURE, numbers, plain, read_amount, read_other, read_temperature, read_time
+from domain.recipes.amounts import VAGUE, DURATION, TEMPERATURE, in_centimetres, numbers, plain, read_amount, read_other, read_temperature, read_time
 from domain.recipes.matching import tokens
 from services.pipeline.forms import CardsDraft, Differences, Facts
 
@@ -15,7 +15,8 @@ FIXABLE = ("cards", "copy", "compare")
 OTHER_WAY = re.compile(r"\b(instead|substitute|swap|or use|leftovers?|store|freeze)\b", re.I)
 OPTIONAL = re.compile(r"\b(optional(?:ly)?|if desired|if you(?:'d)? (?:like|want|prefer|wish)|you can also|feel free|to your liking|garnish|top with"
                       r"|also (?:very |really )?(?:nice|good|great|delicious|tasty|lovely))\b", re.I)
-SERVING = re.compile(r"\bserved?\b.*\b(?:with|over|on|alongside|in)\b|\b(?:for mopping|goes (?:well|great) with|enjoy with)\b", re.I)
+SERVING = re.compile(r"\bserved?\b.*\b(?:with|over|on|alongside|in)\b|\b(?:for mopping|goes (?:well|great) with|enjoy with)\b"
+                     r"|\bfavou?rite (?:toppings?|sides?)\b|\bfavou?rites\b|\btoppings? of (?:your )?choice\b", re.I)
 
 
 def sentences(text: str) -> list[str]:
@@ -35,6 +36,7 @@ CHECKS = {
     "weight": ("Weights are without bones and liquid", "Code"),
     "safety": ("Meat and fish reach a safe temperature", "Code"),
     "match": ("Every ingredient name is known", "Code"),
+    "nutrition": ("Nutrition fits the page's own numbers", "Code and AI"),
     "unlisted": ("The steps use nothing that is not listed", "Code"),
     "cards": ("Every time, temperature and ingredient is on a card", "Code"),
     "copy": ("The text is not too close to the page", "Code"),
@@ -102,7 +104,7 @@ def clean_facts(facts: Facts, page: dict) -> dict:
         amount = None if shared and not fact.amount else read_amount(fact.quote)
         amount = amount or (read_amount(f"{fact.amount} {fact.unit or ''} {fact.name}") if fact.amount else None)
         ingredients.append({"name": fact.name.strip(), "amount": amount[0] if amount else None, "unit": amount[1] if amount else None,
-                            "prep": fact.prep, "quote": fact.quote, "unclear": bool(fact.amount) and not amount})
+                            "prep": in_centimetres(fact.prep) if re.search(r"\d.*inch|\d\"", fact.prep or "") else fact.prep, "quote": fact.quote, "unclear": bool(fact.amount) and not amount and not VAGUE.match(fact.quote)})
     steps, counters = [], {"t": 0, "c": 0, "n": 0}
 
     def slots(mark: str, values: list[str], read, quote: str) -> list[dict]:

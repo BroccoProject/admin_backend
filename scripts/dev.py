@@ -134,8 +134,11 @@ def main() -> None:
     env = environment()
     if sql("SELECT count(*) FROM admin_profiles", "brocco_admin") == "0":
         run(sys.executable, "scripts/create_admin.py", "--email", LOGIN[0], "--password", LOGIN[1], env=env, quiet=True)
-    if sql("SELECT count(*) FROM techniques", "brocco") == "0":
+    # Also when a list has grown. The mark on the table says which lists were added last.
+    version = hashlib.md5(b"".join(f.read_bytes() for f in sorted((ROOT / "src/data").iterdir()))).hexdigest()
+    if sql("SELECT obj_description('ingredients'::regclass)", "brocco") != version:
         run(sys.executable, "scripts/add_starting_lists.py", env=env, quiet=True)
+        sql(f"COMMENT ON TABLE ingredients IS '{version}'", "brocco")
     print(f"Local databases are ready on port {PORT}. Panel login: {LOGIN[0]} / {LOGIN[1]}")
     if command == "serve":
         # The worker adds recipes in the background. It is a second program, so a slow AI answer never blocks the panel.

@@ -1,12 +1,13 @@
 """Saving must not lose or damage data that belongs to someone else."""
 import io
+from uuid import uuid4
 
 from PIL import Image
 from sqlalchemy import select, text
 
 from helpers import changed, ingredient, recipe
 from infrastructure import storage
-from infrastructure.database.models import Ingredient, RecipeStep
+from infrastructure.database.models import Ingredient, RecipeStep, RecipeVersion
 
 
 async def test_editing_keeps_translations_unless_the_text_changed(api, db):
@@ -90,6 +91,18 @@ async def test_a_name_belongs_to_one_ingredient(api):
     assert response.status_code == 422 and "spring onion" in response.json()["detail"]
 
 
+async def test_many_recipes_are_deleted_together(api, admin_db):
+    one, two, used, other = [(await recipe(api, title))["id"] for title in ("One", "Two", "Used", "Other")]
+    await api.post(f"/recipes/{two}/publish")
+    await api.post("/roadmaps", json={"title": "Map", "stages": [{"dishes": [used]}]})
+    result = (await api.post("/recipes/delete", json={"ids": [one, two, used, str(uuid4())]})).json()  # The last one is already gone.
+    assert result == {"deleted": 2, "kept": [{"title": "Used", "roadmaps": ["Map"]}]}
+    assert [r["title"] for r in (await api.get("/recipes")).json()["items"]] == ["Other", "Used"]
+    left = {str(i) for i in (await admin_db.execute(select(RecipeVersion.recipe_id))).scalars()}
+    assert left == {used, other}, "Earlier versions are deleted too"
+    assert (await api.post("/recipes/delete", json={"ids": []})).status_code == 422
+
+
 async def test_used_things_cannot_be_deleted(api):
     detail = await recipe(api)
     line = detail["data"]["ingredients"][0]["ingredient_id"]
@@ -101,11 +114,22 @@ async def test_used_things_cannot_be_deleted(api):
 async def test_starting_list_never_changes_confirmed_ingredients(api, db):
     await ingredient(api, "butter", kcal=1)
     db.add(Ingredient(name="milk", name_i18n={"pl": "mleko"}))
+    db.add(Ingredient(name="mixed berries", kcal=40, grams_per_ml=0.6, aliases=["blackberries", "berries"]))  # From an older list.
+    db.add(Ingredient(name="chicken drumstick", kcal=160, protein_g=18, carbs_g=0, fat_g=9, aliases=["chicken legs", "drumsticks"]))
+    db.add(Ingredient(name="brown mushrooms", kcal=1, aliases=[]))  # AI added it. The list knows it as another name of mushrooms.
+    db.add(Ingredient(name="magic dust", kcal=1))  # AI added it, so a person has to look at its allergens.
     await db.commit()
     added = (await api.post("/ingredients/starting-list")).json()["added"]
     rows = {i["name"]: i for i in (await api.get("/ingredients")).json()}
-    assert added == len(rows) - 1 and rows["butter"]["kcal"] == 1 and rows["milk"]["kcal"] == 61
+    assert added == len(rows) - 2 and rows["butter"]["kcal"] == 1 and rows["milk"]["kcal"] == 61
+    assert rows["butter"]["aliases"] == ["salted butter"] and rows["butter"]["confirmed"] and "whole milk" in rows["milk"]["aliases"]
+    assert rows["mixed berries"]["aliases"] == ["berries", "frozen berries"] and rows["blackberries"]["kcal"] == 43
+    assert rows["chicken drumstick"]["aliases"] == ["drumsticks"] and "chicken legs" in rows["chicken leg"]["aliases"]
+    assert rows["crab stick"]["confirmed"] and rows["milk"]["confirmed"] and not rows["magic dust"]["confirmed"], "Nobody has to check our own list"
+    assert (rows["brown mushrooms"]["kcal"], rows["brown mushrooms"]["confirmed"]) == (rows["mushrooms"]["kcal"], True)
+    await api.put(f"/ingredients/{rows['butter']['id']}", json={**rows["butter"], "aliases": []})
     assert (await api.post("/ingredients/starting-list")).json()["added"] == 0
+    assert next(i for i in (await api.get("/ingredients")).json() if i["name"] == "butter")["aliases"] == []  # Stays away.
     assert (await api.post("/techniques/starting-list")).json()["added"] == len((await api.get("/techniques")).json())
 
 

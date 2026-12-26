@@ -8,6 +8,7 @@ from api.routers.recipes import router as recipes_router
 from api.routers.reference import router as reference_router
 from api.routers.roadmaps import router as roadmaps_router
 from api.routers.settings import router as settings_router
+from api.routers.sites import router as sites_router
 from api.routers.step_photos import router as step_photos_router
 from api.routers.auth import router as auth_router
 from api.routers.access_requests import router as access_requests_router
@@ -45,6 +46,7 @@ app.include_router(imports_router, prefix="/api/v1")
 app.include_router(recipes_router, prefix="/api/v1")
 app.include_router(reference_router, prefix="/api/v1")
 app.include_router(roadmaps_router, prefix="/api/v1")
+app.include_router(sites_router, prefix="/api/v1")
 app.include_router(step_photos_router, prefix="/api/v1")
 app.include_router(settings_router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")

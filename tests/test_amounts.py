@@ -1,13 +1,13 @@
 import pytest
 
-from domain.recipes.amounts import numbers, piece_weight, read_amount, read_other, read_temperature, read_time
+from domain.recipes.amounts import in_centimetres, numbers, piece_weight, read_amount, read_other, read_temperature, read_time
 from domain.recipes.matching import Names, dish_words, same_name, without_amount
 from domain.recipes.safety import add_cue, mentions, rule_for
 
 
 @pytest.mark.parametrize("line, expected", [
     ("300 g chicken breast", (300, "g")), ("300g chicken breast", (300, "g")), ("1.5 kg potatoes", (1500, "g")),
-    ("1 1/2 cups milk", (360, "ml")), ("1½ cups milk", (360, "ml")), ("½ tsp salt", (0.5, "tsp")), ("2-3 cloves garlic", (2, "piece")),
+    ("1 1/2 cups milk", (360, "ml")), ("1 cup plus 2 tablespoons milk", (270, "ml")), ("2 tbsp + 1 tbsp oil", (3, "tbsp")), ("1 lb plus 4 oz beef", (567, "g")), ("1½ cups milk", (360, "ml")), ("½ tsp salt", (0.5, "tsp")), ("2-3 cloves garlic", (2, "piece")),
     ("2 to 3 tablespoons olive oil", (2, "tbsp")), ("1 lb ground beef", (450, "g")), ("8 ounces spaghetti", (230, "g")),
     ("1 cup (200 g) rice", (200, "g")), ("8 oz/225g pasta", (225, "g")), ("200g/7oz spaghetti", (200, "g")),
     ("1 (14-ounce) can chickpeas, drained", (400, "g")), ("1 14 oz can coconut milk", (400, "g")), ("2 x 400g tins chopped tomatoes", (800, "g")),
@@ -15,7 +15,8 @@ from domain.recipes.safety import add_cue, mentions, rule_for
     ("2 chicken breasts (about 200 g each)", (400, "g")), ("2 large eggs", (2, "piece")), ("a pinch of salt", (0.06, "tsp")),
     ("an onion, diced", (1, "piece")), ("half a lemon", (0.5, "piece")), ("juice of 1 lemon", (1, "piece")), ("salt to taste", None),
     ("one 12-ounce package firm tofu", (340, "g")), ("1,5 dl cream", (150, "ml")), ("4 salmon fillets (6 oz each)", (4, "piece")),
-    ("1 bunch coriander", (30, "g")), ("three eggs", (3, "piece")),
+    ("1 bunch coriander", (30, "g")), ("three eggs", (3, "piece")), ("A few tablespoons chopped fresh parsley", None),
+    ("a few sprigs of thyme", None), ("a drizzle of olive oil", None), ("a couple of tomatoes", (2, "piece")), ("a handful of dill", (25, "g")),
 ])
 def test_amounts(line, expected):
     assert read_amount(line) == expected
@@ -41,6 +42,9 @@ def test_temperatures(text, expected):
 def test_other_numbers():
     assert read_other("1-inch cubes") == "2.5 cm cubes"
     assert read_other("12 balls") == "12 balls"
+    assert read_other("a 9 by 13 baking dish") == "a 23 x 33 cm baking dish" and read_other("9x13-inch pan") == "23 x 33 cm pan"
+    assert read_other("9x13-inch (23x33 cm) pan") == "23 x 33 cm (23x33 cm) pan" and read_other("2 x 4 pieces") == "2 x 4 pieces"
+    assert in_centimetres("1/2-inch thick") == "1.5 cm thick"
     assert numbers("Add 1½ cups, then two eggs and one onion") == {1.5, 2}
 
 

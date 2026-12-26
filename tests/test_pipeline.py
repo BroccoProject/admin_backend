@@ -169,6 +169,41 @@ async def test_a_dish_that_too_few_sites_have_is_refused(kitchen):
     assert "Do not use these websites: a.com" in ai.prompts[1]
 
 
+@pytest.mark.parametrize("wrong, asked", [
+    ({"line": 2, "kind": "wrong weight", "eaten_grams": 20, "why": "A cup of rice is less."}, 1),
+    ({"line": 4, "kind": "wrong weight", "eaten_grams": 1, "why": "Salt has no energy, so it can't be the reason."}, 0),
+    ({"line": 9, "kind": "wrong weight", "eaten_grams": 1, "why": "There is no such line."}, 0), (None, 0)])
+async def test_nutrition_is_compared_with_the_page(kitchen, wrong, asked):
+    def pages(kcal):
+        return lambda r: httpx.Response(200, html=html(PAGES[r.url.host]).replace('"recipeYield"', f'"nutrition": {{"calories": "{kcal} kcal", "proteinContent": "38 g"}}, "recipeYield"')) \
+            if r.url.host in PAGES and r.url.path == "/recipe" else web(r)
+
+    ai = FakeAI(wrong={"wrong": [wrong] if wrong else []})
+    item = (await run(kitchen, ai, transport=pages(330)))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    found = [p["text"] for p in detail["problems"] if p["key"].startswith("nutrition")]
+    assert len(found) == asked and all("1 cup rice" in text and "the page says 330 and 38 g" in text for text in found)
+    assert (detail["base"]["kcal"], detail["base"]["protein"]) == (330, 38) and sum("The page says 330 kcal" in p for p in ai.prompts) == 1
+
+
+async def test_close_nutrition_costs_no_ai(kitchen):
+    page = lambda r: httpx.Response(200, html=html(PAGES[r.url.host]).replace('"recipeYield"', '"nutrition": {"calories": "650 kcal", "proteinContent": "38 g"}, "recipeYield"')) \
+        if r.url.host in PAGES and r.url.path == "/recipe" else web(r)  # noqa: E731
+    ai = FakeAI()
+    assert (await run(kitchen, ai, transport=page))["items"][0]["state"] == "ready" and not any("The page says" in p for p in ai.prompts)
+
+
+async def test_a_page_with_many_versions_in_one_list_is_not_the_base(kitchen):
+    """Overnight oats: the oats, and then the toppings of six other versions."""
+    many = [*INGREDIENTS, *(f"{n} cups chicken stock number {n}" for n in range(1, 9))]
+
+    def versions(request):
+        return httpx.Response(200, html=html(PAGES["a.com"], many)) if request.url.host == "a.com" and request.url.path == "/recipe" else web(request)
+    await run(kitchen, FakeAI(), transport=versions)
+    item = (await kitchen.get("/imports/review")).json()[0]
+    assert (await kitchen.get(f"/imports/review/{item['id']}")).json()["base"]["site"] != "a.com"
+
+
 async def test_another_dish_with_the_same_name_does_not_count(kitchen):
     other = html("Chicken rice bake", ["200 g tofu", "3 carrots", "2 potatoes", "1 leek"])
     item = (await run(kitchen, FakeAI(), transport=lambda r: httpx.Response(200, html=other) if r.url.host == "c.com" and r.url.path != "/robots.txt" else web(r)))["items"][0]
@@ -324,22 +359,28 @@ def test_page_weights_and_unsafe_temperatures():
     salmon = Ingredient(id=uuid4(), name="salmon", food_group="fish", grams_per_piece=170)
     fact = {"amount": 2, "unit": "piece", "prep": "dried"}
     weighed = Pipeline._weighed
-    assert weighed({**fact, "quote": "2 bone-in pork chops (12 ounces each)"}, pork) == (680, "g", "dried, 2 pieces")
+    assert weighed({**fact, "quote": "2 bone-in pork chops (12 ounces each)"}, pork) == (510, "g", "dried, 2 pieces (680 g with bones)")
     assert weighed({**fact, "quote": "4 salmon fillets (6 oz)"}, salmon) == (4, "piece", "dried")
     assert weighed({**fact, "quote": "2 salmon fillets (350 g)"}, salmon) == (2, "piece", "dried")
 
     beans = Ingredient(id=uuid4(), name="kidney beans", food_group="pulse", matched_to="Beans, kidney, canned, drained solids", protein_g=8)
     can = {"amount": 430, "unit": "g", "prep": None}
     assert weighed({**can, "quote": "15 oz kidney beans (drained and rinsed)"}, beans) == (260, "g", "drained (430 g with liquid)")
+    assert weighed({**can, "quote": "15 oz can kidney beans"}, beans) == (260, "g", "drained (430 g with liquid)")
     assert weighed({**can, "amount": 240, "quote": "240 g kidney beans, drained weight"}, beans) == (240, "g", None)
 
-    def line(ingredient, quote, prep=None):
-        return Pipeline._line(ingredient, 430, "g", prep, quote, [1])
-    both, known = [line(beans, "15 oz beans with their juice"), line(pork, "15 oz bone-in chops")], {str(i.id): i for i in (beans, pork)}
-    shown = Pipeline._weight_problems(both, known, 2)
-    assert ["liquid" in shown[0]["text"], "bone" in shown[1]["text"]] == [True, True]
-    assert not Pipeline._weight_problems(both, known, 8), "2 g of protein more or less do not matter"
-    assert not Pipeline._weight_problems([line(beans, "15 oz beans, drained", "drained (430 g with liquid)"), line(pork, "430 g pork")], known, 1)
+    # Nobody eats the bones. The note says what to buy.
+    wing, bread = Ingredient(id=uuid4(), name="chicken wing", food_group="poultry"), Ingredient(id=uuid4(), name="sourdough bread", food_group="grain", grams_per_piece=50)
+    kilo = {"amount": 1000, "unit": "g", "prep": None}
+    assert weighed({**kilo, "quote": "1 kg chicken wings"}, wing) == (550, "g", "(1000 g with bones)")
+    assert weighed({**kilo, "quote": "1 kg bone-in pork chops"}, pork) == (750, "g", "(1000 g with bones)")
+    assert weighed({**kilo, "quote": "1 kg boneless short ribs"}, pork) == weighed({**kilo, "quote": "1 kg ribeye"}, pork) == (1000, "g", None)
+    one = {"amount": 1, "unit": "piece", "prep": None}
+    assert weighed({**one, "quote": "1 French baguette, cut into slices"}, bread) == (250, "g", None)
+    assert weighed({**one, "quote": "1 slice baguette"}, bread) == (1, "piece", None)
+
+    def line(ingredient, quote):
+        return Pipeline._line(ingredient, 430, "g", None, quote, [1])
 
     def card(text, done, seconds=None):
         return {"instruction": text, "done_when": done, "done_from": "page" if done else None, "duration_seconds": seconds, "ingredients": []}
@@ -463,4 +504,5 @@ def test_the_safety_check_is_on_the_card_that_cooks_the_meat_and_not_where_it_is
 def test_headings_and_quotes_of_pages():
     assert checks.is_heading("Cooking") and not checks.is_heading("Serve.") and not checks.is_heading("Bake for 20 minutes")
     assert checks.sentences("Cook it, which can lead to burning.Some like it. Done!") == ["Cook it, which can lead to burning.", "Some like it.", "Done!"]
+    assert checks.SERVING.search("Fresh fruit, jams and nuts are a few of our favorites.")
     assert checks.SERVING.search("Serve warm with rice, quinoa or noodles.") and not checks.SERVING.search("Add the oil.")

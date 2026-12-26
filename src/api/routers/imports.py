@@ -14,6 +14,7 @@ router = APIRouter(prefix="/imports", tags=["Add recipes and review"])
 class NewRun(BaseModel):
     lines: list[str]
     option: str | None = None
+    sites: list[str] = []  # Only these may be the base recipe. Empty means any site.
 
 
 class Paste(BaseModel):
@@ -61,7 +62,7 @@ async def list_runs(service: ImportService = Service):
 
 @router.post("")
 async def start_run(new: NewRun, user: AdminUser = CanRunAgent, service: ImportService = Service):
-    return {"id": await service.start(new.lines, new.option, user.email)}
+    return {"id": await service.start(new.lines, new.option, user.email, new.sites)}
 
 
 @router.post("/paste")
@@ -82,6 +83,11 @@ async def trust(service: ImportService = Service):
 @router.get("/review", dependencies=[CanReadRecipes])
 async def review_queue(service: ImportService = Service):
     return await service.queue()
+
+
+@router.get("/review/ingredients", dependencies=[CanReadRecipes])
+async def new_ingredients(service: ImportService = Service):
+    return await service.new_ingredients()
 
 
 @router.post("/review/publish", dependencies=[CanWriteRecipes])

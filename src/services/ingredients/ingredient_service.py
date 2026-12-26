@@ -4,8 +4,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domain.exceptions import InvalidInputError
+from domain.recipes.matching import tokens
 from infrastructure.database.models import Ingredient, RecipeIngredient, StepIngredient
-from services.ingredients.foods import starting_ingredients
+from services.ingredients.foods import StartingIngredient, starting_ingredients
 from services.recipes.recalculate import recalculate_recipes
 
 VALUES = ("kcal", "protein_g", "carbs_g", "fat_g", "grams_per_piece", "grams_per_ml", "aliases", "allergens", "food_group",
@@ -69,30 +70,48 @@ class IngredientService:
             await self.db.delete(row)
             await self.db.commit()
 
+    @staticmethod
+    def _fill(row: Ingredient, item: StartingIngredient) -> None:
+        row.kcal, row.protein_g, row.carbs_g, row.fat_g = item.food.kcal, item.food.protein, item.food.carbs, item.food.fat
+        row.grams_per_piece, row.grams_per_ml = item.grams_per_piece, item.grams_per_ml
+        row.allergens, row.food_group = item.allergens, item.group
+        row.contains_meat, row.is_pantry = item.contains_meat, item.is_pantry
+        row.fdc_id, row.confirmed = item.food.fdc_id, True
+        row.matched_to = item.food.name if item.exact else f"Closest: {item.food.name}"
+
     async def add_starting_list(self) -> int:
-        """Adds what is missing and fills ingredients that have no values. Confirmed ingredients never change."""
+        """Adds what is missing. The list was checked line by line, so nobody has to confirm it again.
+        The values of confirmed ingredients never change. One that AI added gets the values of the list as soon as the list has it.
+        A longer list also brings more other names. That happens once, so names that a person removes later stay away."""
         rows = {row.name.lower(): row for row in (await self.db.execute(select(Ingredient))).scalars()}
+        listed = {tokens(name): item for item in starting_ingredients() for name in (item.name, *item.aliases)}
+        missing = {item.name for item in starting_ingredients()} - rows.keys()
+        # Blackberries were another name of mixed berries, now they are an ingredient of their own.
+        own = {tokens(name) for item in starting_ingredients() if item.name in missing for name in (item.name, *item.aliases)}
+        for row in rows.values():
+            if any(tokens(a) in own for a in row.aliases):
+                row.aliases = [a for a in row.aliases if tokens(a) not in own]
         taken = {alias.lower() for row in rows.values() for alias in row.aliases}
-        changed = []
+        changed, weighed = [], []
         for item in starting_ingredients():
             row = rows.get(item.name)
-            if row is not None and not row.confirmed and row.kcal is not None and row.grams_per_ml is None:
-                row.grams_per_ml = item.grams_per_ml
-                changed.append(row)
-            if row is None and item.name in taken or row is not None and (row.confirmed or row.kcal is not None):
-                continue
+            for weight in ("grams_per_piece", "grams_per_ml"):  # An empty weight is only filled, also when the rest is confirmed.
+                if row is not None and row.kcal is not None and getattr(row, weight) is None and getattr(item, weight):
+                    setattr(row, weight, getattr(item, weight))
+                    weighed.append(row)
+            if row is not None and missing and (new := [a for a in item.aliases if a not in rows and a not in taken]):
+                row.aliases = [*row.aliases, *new]
+                taken.update(new)
             if row is None:
-                row = Ingredient(name=item.name)
+                row = Ingredient(name=item.name, aliases=[a for a in item.aliases if a not in rows and a not in taken])
                 self.db.add(row)
-            row.kcal, row.protein_g, row.carbs_g, row.fat_g = item.food.kcal, item.food.protein, item.food.carbs, item.food.fat
-            row.grams_per_piece, row.grams_per_ml = item.grams_per_piece, item.grams_per_ml
-            row.allergens, row.food_group = item.allergens, item.group
-            row.contains_meat, row.is_pantry = item.contains_meat, item.is_pantry
-            row.aliases = [a for a in item.aliases if a not in rows and a not in taken]
-            row.fdc_id = item.food.fdc_id
-            row.matched_to = item.food.name if item.exact else f"Closest: {item.food.name}"
-            changed.append(row)
+                self._fill(row, item)
+                changed.append(row)
+        for row in rows.values():  # Also "brown mushrooms", which the list knows as mushrooms.
+            if not row.confirmed and (item := listed.get(tokens(row.name))):
+                self._fill(row, item)
+                changed.append(row)
         await self.db.flush()
-        await recalculate_recipes(self.db, using=[row.id for row in changed])
+        await recalculate_recipes(self.db, using=[row.id for row in changed + weighed])
         await self.db.commit()
         return len(changed)
