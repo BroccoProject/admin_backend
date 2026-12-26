@@ -1,6 +1,6 @@
 """Runs the admin panel on this computer, against local databases only.
 
-    uv run scripts/dev.py            start the databases and the server
+    uv run scripts/dev.py            start the databases, the server and the worker
     uv run scripts/dev.py db         only start and update the databases
     uv run scripts/dev.py test       run the tests on separate test databases
     uv run scripts/dev.py backup     save both databases to a file
@@ -138,11 +138,15 @@ def main() -> None:
         run(sys.executable, "scripts/add_starting_lists.py", env=env, quiet=True)
     print(f"Local databases are ready on port {PORT}. Panel login: {LOGIN[0]} / {LOGIN[1]}")
     if command == "serve":
+        # The worker adds recipes in the background. It is a second program, so a slow AI answer never blocks the panel.
+        worker = subprocess.Popen([sys.executable, "src/worker.py"], cwd=ROOT, env=env, stdin=subprocess.DEVNULL)
         try:
             subprocess.run([sys.executable, "-m", "uvicorn", "main:app", "--app-dir", "src", "--host", "127.0.0.1",
-                            "--port", "8000", "--reload", "--reload-dir", "src"], cwd=ROOT, env=env)
+                            "--port", "8000", *sys.argv[2:]], cwd=ROOT, env=env)
         except KeyboardInterrupt:
             pass
+        finally:
+            worker.terminate()
     elif command != "db":
         sys.exit(__doc__)
 

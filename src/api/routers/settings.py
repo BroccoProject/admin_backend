@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from api.dependencies.auth import CanManageUsers, CanReadRecipes
 from api.dependencies.services import get_settings_service
@@ -13,6 +13,7 @@ class ConnectionUpdate(BaseModel):
     base_url: str | None = None
     model: str | None = None
     secret: str | None = None
+    workflow: str | None = Field(None, max_length=500_000)
 
 
 @router.get("/taxonomy", dependencies=[CanReadRecipes])

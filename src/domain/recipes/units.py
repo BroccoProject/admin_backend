@@ -23,8 +23,8 @@ CONVERSIONS = {
     "": ("piece", 1), "piece": ("piece", 1), "pieces": ("piece", 1), "whole": ("piece", 1), "clove": ("piece", 1), "cloves": ("piece", 1),
     "slice": ("piece", 1), "slices": ("piece", 1), "fillet": ("piece", 1), "fillets": ("piece", 1), "head": ("piece", 1),
     "heads": ("piece", 1), "stalk": ("piece", 1), "stalks": ("piece", 1), "sprig": ("piece", 1), "sprigs": ("piece", 1),
-    "leaf": ("piece", 1), "leaves": ("piece", 1), "sheet": ("piece", 1), "sheets": ("piece", 1), "small": ("piece", 0.7),
-    "medium": ("piece", 1), "large": ("piece", 1.3), "rib": ("piece", 1), "ribs": ("piece", 1), "ear": ("piece", 1), "ears": ("piece", 1),
+    "leaf": ("piece", 1), "leaves": ("piece", 1), "sheet": ("piece", 1), "sheets": ("piece", 1), "small": ("piece", 1),
+    "medium": ("piece", 1), "large": ("piece", 1), "rib": ("piece", 1), "ribs": ("piece", 1), "ear": ("piece", 1), "ears": ("piece", 1),
 }
 
 

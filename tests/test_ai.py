@@ -127,3 +127,21 @@ async def test_connections_page(api):
     assert (await api.patch("/settings", json={"text_service": "ollama"})).json()["text_service"] == "ollama"
     assert (await api.patch("/settings", json={"recipes_per_day": 0})).status_code == 422
     assert len((await api.get("/taxonomy")).json()["skills"]) == 10
+
+
+def test_the_batch_file_of_npm_is_never_used(monkeypatch, tmp_path):
+    """cmd.exe drops everything after a line break, so Claude would keep all its tools."""
+    monkeypatch.setattr(claude_code.shutil, "which", lambda _: str(tmp_path / "claude.CMD"))
+    with pytest.raises(AIUnavailable):
+        claude_code.find_program()
+    program = tmp_path / "node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+    program.parent.mkdir(parents=True)
+    program.touch()
+    assert claude_code.ClaudeCode("m").command(QUESTION)[0] == str(program)
+
+
+async def test_a_search_is_never_remembered(admin_db):
+    provider = FakeAI(GOOD, GOOD)
+    for _ in range(2):
+        await TextAI(provider, AsyncAdminSessionLocal).ask(Cards, task="t", version="1", system="s", prompt="p", web_search=True)
+    assert provider.asked == 2

@@ -12,7 +12,7 @@ FOOD_FIELDS = ("kcal", "protein_g", "carbs_g", "fat_g", "grams_per_piece", "gram
 
 
 def foods_of(recipe: Recipe) -> list[Food]:
-    return [Food(name=row.ingredient.name, amount=row.amount, unit=row.unit,
+    return [Food(name=row.ingredient.name, amount=row.amount, unit=row.unit, prep_note=row.prep_note,
                  **{key: getattr(row.ingredient, key) for key in FOOD_FIELDS})
             for row in sorted(recipe.ingredients, key=lambda r: r.sort_order)]
 

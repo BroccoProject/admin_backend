@@ -50,7 +50,8 @@ class TextAI:
         parts = [self.provider.key, self.provider.model, task, version, system, prompt, question.schema, web_search]
         key = hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
         async with self.sessions() as db:
-            known = await db.get(AIAnswer, key)
+            # A search is always done again, because the web changes and the last one may have found nothing.
+            known = None if web_search else await db.get(AIAnswer, key)
         if known:
             return form.model_validate(known.answer)
 

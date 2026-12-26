@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from domain.exceptions import InvalidInputError
 from infrastructure.ai.base import AIBadAnswer, AIError, AIUnavailable, Question, TextProvider
 from infrastructure.ai.claude_code import ClaudeCode
+from infrastructure.ai.comfyui import read_workflow
 from infrastructure.ai.local_models import Ollama, OpenAICompatible
 from infrastructure.ai.service import TextAI
 from infrastructure.database.models.panel.settings import AppSetting, Connection
@@ -42,7 +43,7 @@ SERVICES = {s.key: s for s in (
             ("base_url", "model"), "http://localhost:11434", "qwen3:8b"),
     Service("openai_compatible", "LM Studio or similar", "Copying facts and writing cards, on your own computer", "Free",
             ("base_url", "model"), "http://localhost:1234/v1", "local-model"),
-    Service("comfyui", "ComfyUI", "Step photos, on a PC with a graphics card", "Free", ("base_url",), "http://localhost:8188"),
+    Service("comfyui", "ComfyUI", "Step photos, on a PC with a graphics card", "Free", ("base_url", "workflow"), "http://localhost:8188"),
     Service("youtube", "YouTube", "Searching videos. Pasting links works without it", "Free, about 100 searches a day", ("secret",)),
 )}
 
@@ -96,6 +97,7 @@ class SettingsService:
                 "fields": service.fields, "makes_text": service.makes_text, "chosen": service.key == chosen,
                 "base_url": row.base_url or service.base_url, "model": row.model or service.model,
                 "has_secret": bool(row.secret),  # The key itself is never sent back.
+                "has_workflow": bool(row.workflow),
                 "tested_at": row.tested_at, "test_ok": row.test_ok, "test_message": row.test_message,
             })
         return result
@@ -108,6 +110,11 @@ class SettingsService:
         url = values.get("base_url")
         if url and not url.startswith(("http://", "https://")):
             raise InvalidInputError("The address must start with http:// or https://.")
+        if values.get("workflow"):
+            try:
+                read_workflow(values["workflow"])
+            except ValueError as error:
+                raise InvalidInputError(str(error)) from None
         await self._write(key, {**values, "tested_at": None, "test_ok": None, "test_message": None})
 
     async def _write(self, key: str, values: dict) -> None:
@@ -157,4 +164,6 @@ class SettingsService:
             raise AIUnavailable("It cannot be reached at this address.") from None
         if response.is_error:
             raise AIUnavailable(f"It answered with error {response.status_code}.")
+        if row.key == "comfyui" and not row.workflow:
+            raise AIUnavailable("ComfyUI answers. Only the workflow is missing, add it under 'Change'.")
         return "Connected"

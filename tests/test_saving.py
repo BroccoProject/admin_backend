@@ -1,43 +1,12 @@
 """Saving must not lose or damage data that belongs to someone else."""
 import io
-from uuid import UUID, uuid4
 
 from PIL import Image
 from sqlalchemy import select, text
 
 from helpers import changed, ingredient, recipe
 from infrastructure import storage
-from infrastructure.database.models import Ingredient, Profile, RecipeStep, UserCompletedNode
-
-
-async def test_roadmap_keeps_node_ids_and_finished_dishes(api, db):
-    first, second, third = [await recipe(api, title) for title in ("One", "Two", "Three")]
-    nodes = [{"recipe_id": r["id"], "title": "x", "x": i, "y": 0, "prerequisite_indices": [i - 1] if i else []}
-             for i, r in enumerate((first, second))]
-    roadmap = (await api.post("/categories", json={"title": "Basics", "nodes": nodes})).json()
-    before = (await api.get(f"/categories/{roadmap['id']}/nodes")).json()
-    ids = {n["recipe_id"]: n["id"] for n in before}
-    user = uuid4()
-    db.add(Profile(id=user))
-    await db.flush()
-    db.add(UserCompletedNode(user_id=user, node_id=UUID(ids[first["id"]])))
-    await db.commit()
-
-    # Reversed, one dish added, the second one removed. Sent without ids, like the old editor does.
-    new = [{"recipe_id": third["id"], "title": "Three", "x": 0, "y": 0},
-           {"recipe_id": first["id"], "title": "One", "x": 1, "y": 0, "prerequisite_indices": [0]}]
-    assert (await api.patch(f"/categories/{roadmap['id']}", json={"nodes": new})).status_code == 200
-    after = {n["recipe_id"]: n for n in (await api.get(f"/categories/{roadmap['id']}/nodes")).json()}
-    assert set(after) == {first["id"], third["id"]}
-    assert after[first["id"]]["id"] == ids[first["id"]]
-    assert after[first["id"]]["prerequisite_ids"] == [after[third["id"]]["id"]]
-    assert (await db.execute(select(UserCompletedNode))).scalars().one().node_id == UUID(ids[first["id"]])
-
-
-async def test_same_dish_twice_on_a_roadmap_is_refused(api):
-    node = {"recipe_id": (await recipe(api))["id"], "title": "x", "x": 0, "y": 0}
-    response = await api.post("/categories", json={"title": "Twice", "nodes": [node, node]})
-    assert response.status_code == 422 and "twice" in response.json()["detail"]
+from infrastructure.database.models import Ingredient, RecipeStep
 
 
 async def test_editing_keeps_translations_unless_the_text_changed(api, db):
@@ -125,7 +94,7 @@ async def test_used_things_cannot_be_deleted(api):
     detail = await recipe(api)
     line = detail["data"]["ingredients"][0]["ingredient_id"]
     assert (await api.delete(f"/ingredients/{line}")).status_code == 422
-    await api.post("/categories", json={"title": "Map", "nodes": [{"recipe_id": detail["id"], "title": "x", "x": 0, "y": 0}]})
+    await api.post("/roadmaps", json={"title": "Map", "stages": [{"dishes": [detail["id"]]}]})
     assert "Map" in (await api.delete(f"/recipes/{detail['id']}")).json()["detail"]
 
 

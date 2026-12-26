@@ -14,7 +14,9 @@ from infrastructure.database.models.roadmap.user_unlocked_category import UserUn
 from infrastructure.database.models.roadmap.user_completed_node import UserCompletedNode
 from infrastructure.database.models.admin_auth.admin_profile import AdminProfile
 from infrastructure.database.models.admin_auth.access_request import AccessRequest
+from infrastructure.database.models.panel.imports import ImportBatch, ImportItem
 from infrastructure.database.models.panel.settings import AIAnswer, AppSetting, Connection, RecipeVersion
+from infrastructure.database.models.panel.step_photos import StepPhoto
 
 __all__ = [
     "Language",
@@ -39,6 +41,9 @@ __all__ = [
     "AppSetting",
     "AIAnswer",
     "RecipeVersion",
+    "ImportBatch",
+    "ImportItem",
+    "StepPhoto",
     "AdminProfile",
     "AccessRequest",
 ]

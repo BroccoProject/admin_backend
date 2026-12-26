@@ -20,6 +20,20 @@ def clean_environment() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k in KEEP or not k.startswith(("ANTHROPIC_", "CLAUDE"))}
 
 
+def find_program() -> str:
+    """The real program. On Windows, npm puts a batch file in front of it. That cuts everything off at the first line break,
+    also the options that take away Claude's tools."""
+    found = shutil.which("claude")
+    if not found:
+        raise AIUnavailable("Claude Code is not installed on this computer.")
+    if Path(found).suffix.lower() in (".cmd", ".bat"):
+        program = Path(found).parent / "node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+        if not program.exists():
+            raise AIUnavailable("This installation of Claude Code cannot be used. Install it from claude.com/claude-code.")
+        return str(program)
+    return found
+
+
 def read_output(stdout: str, stderr: str) -> dict:
     try:
         data = json.loads(stdout)
@@ -47,16 +61,13 @@ class ClaudeCode:
         self.model = model
 
     def command(self, question: Question) -> list[str]:
-        program = shutil.which("claude")
-        if not program:
-            raise AIUnavailable("Claude Code is not installed on this computer.")
         tools = "WebSearch" if question.web_search else ""
         return [
-            program, "-p", "--model", self.model, "--output-format", "json",
-            "--json-schema", json.dumps(question.schema), "--system-prompt", question.system,
+            find_program(), "-p",
             # Web pages are part of the prompt. Without tools they cannot make Claude do anything here.
             "--tools", tools, *(["--allowedTools", tools] if tools else []),
             "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
+            "--model", self.model, "--output-format", "json", "--json-schema", json.dumps(question.schema), "--system-prompt", question.system,
         ]
 
     async def answer(self, question: Question, timeout: float) -> dict:

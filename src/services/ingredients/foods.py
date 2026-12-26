@@ -55,6 +55,18 @@ def search_foods(text: str, limit: int = 12) -> list[FoodEntry]:
     return [food for points, food in ranked[:limit] if points > 0]
 
 
+# Grams in a millilitre when the food database does not say it. Only an estimate, for recipes that measure in cups and spoons.
+DENSITY = {"meat": 0.6, "poultry": 0.6, "fish": 0.6, "seafood": 0.6, "egg": 1, "dairy": 0.5, "grain": 0.6, "pulse": 0.75, "vegetable": 0.6,
+           "fruit": 0.65, "nut_seed": 0.6, "fat": 0.92, "spice": 0.45, "condiment": 1.1, "sweet": 0.85, "liquid": 1, "other": 0.6}
+
+
+def usual_density(name: str, group: str | None) -> float | None:
+    for word, grams in (("yogurt", 1.03), ("pasta", 0.4), ("spaghetti", 0.4), ("noodle", 0.4), ("bread", 0.2), ("bun", 0.2), ("naan", 0.2)):
+        if word in name:
+            return grams
+    return DENSITY.get(group or "")
+
+
 @dataclass(frozen=True)
 class StartingIngredient:
     name: str
@@ -80,7 +92,7 @@ def starting_ingredients() -> list[StartingIngredient]:
             continue
         name, food, group, allergens, piece, flags, aliases = (part.strip() for part in line.split("|"))
         entry, flag = all_foods()[food], flags.split()
-        density = next((float(f[1:]) for f in flag if f[0] == "d"), entry.grams_per_ml)
+        density = next((float(f[1:]) for f in flag if f[0] == "d"), entry.grams_per_ml) or usual_density(name, group)
         result.append(StartingIngredient(name, entry, group, split(allergens), float(piece) if piece else None, density,
                                          "m" in flag, "p" in flag, "a" not in flag, split(aliases)))
     return result

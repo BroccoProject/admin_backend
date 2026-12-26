@@ -3,10 +3,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from api.routers.categories import router as categories_router
+from api.routers.imports import router as imports_router
 from api.routers.recipes import router as recipes_router
 from api.routers.reference import router as reference_router
+from api.routers.roadmaps import router as roadmaps_router
 from api.routers.settings import router as settings_router
+from api.routers.step_photos import router as step_photos_router
 from api.routers.auth import router as auth_router
 from api.routers.access_requests import router as access_requests_router
 from domain.exceptions import InvalidInputError
@@ -39,9 +41,11 @@ async def invalid_values(_: Request, error: ValidationError) -> JSONResponse:
     return JSONResponse(status_code=422, content={"detail": f"{field}: {first['msg']}"})
 
 
-app.include_router(categories_router, prefix="/api/v1")
+app.include_router(imports_router, prefix="/api/v1")
 app.include_router(recipes_router, prefix="/api/v1")
 app.include_router(reference_router, prefix="/api/v1")
+app.include_router(roadmaps_router, prefix="/api/v1")
+app.include_router(step_photos_router, prefix="/api/v1")
 app.include_router(settings_router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(access_requests_router, prefix="/api/v1")

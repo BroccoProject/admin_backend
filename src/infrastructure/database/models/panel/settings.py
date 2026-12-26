@@ -16,6 +16,8 @@ class Connection(AdminBase):
     base_url: Mapped[str | None] = mapped_column(Text)
     model: Mapped[str | None] = mapped_column(Text)
     secret: Mapped[str | None] = mapped_column(Text)
+    # Only ComfyUI: the exported steps that make a picture.
+    workflow: Mapped[str | None] = mapped_column(Text)
     tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     test_ok: Mapped[bool | None] = mapped_column(Boolean)
     test_message: Mapped[str | None] = mapped_column(Text)

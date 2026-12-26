@@ -1,14 +1,14 @@
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domain.exceptions import InvalidInputError
 from domain.recipes.models import RecipeInput
 from domain.recipes.rules import publish_checks
 from domain.taxonomy import OPTIONS
-from infrastructure.database.models import Category, Ingredient, Recipe, RecipeVersion, RoadmapNode
+from infrastructure.database.models import Category, Ingredient, Recipe, RecipeVersion, RoadmapNode, StepPhoto
 from infrastructure.database.repositories.recipe_repository import LINES, RecipeRepository
 from services.recipes.recalculate import foods_of, recalculate
 
@@ -28,6 +28,12 @@ def as_input(recipe: Recipe) -> RecipeInput:
     )
 
 
+def list_row(recipe: Recipe) -> dict:
+    """The short form of a recipe, for lists and for the roadmap editor."""
+    fields = ("id", "title", "image_url", "status", "duration_minutes", "difficulty_level", "main_protein", "protein_g", "kcal", "options", "updated_at")
+    return {field: getattr(recipe, field) for field in fields}
+
+
 class RecipeService:
     """db holds what the app shows, admin_db what only the panel needs, such as earlier versions."""
 
@@ -37,25 +43,23 @@ class RecipeService:
 
     async def find(self, **filters) -> dict:
         rows, total = await self.repository.find(**filters)
-        fields = ("id", "title", "image_url", "status", "duration_minutes", "protein_g", "kcal", "options", "updated_at")
-        return {"items": [{**{f: getattr(recipe, f) for f in fields}, "roadmaps": maps} for recipe, maps in rows], "total": total}
+        return {"items": [{**list_row(recipe), "roadmaps": maps} for recipe, maps in rows], "total": total}
 
     async def detail(self, recipe_id: UUID) -> dict:
         recipe = await self.repository.get(recipe_id)
-        problems = recalculate(recipe).problems
+        checks = self._checks(recipe)
         await self.db.commit()
-        used = {row.ingredient.name for step in recipe.steps for row in step.ingredients}
         maps = await self.db.execute(select(Category.id, Category.title).join(RoadmapNode).where(RoadmapNode.recipe_id == recipe_id))
         calculated = ("kcal", "protein_g", "carbs_g", "fat_g", "options", "allergens", "main_protein")
         return {
             "id": recipe.id, "status": recipe.status, "origin": recipe.origin, "updated_at": recipe.updated_at,
             "data": as_input(recipe), "calculated": {key: getattr(recipe, key) for key in calculated},
-            "checks": publish_checks(recipe, foods_of(recipe), problems, used),
+            "checks": checks,
             "roadmaps": [{"id": i, "title": t} for i, t in maps],
         }
 
-    async def create(self, data: RecipeInput, *, origin: str, by: str) -> UUID:
-        recipe = await self.repository.add(data.title, origin)
+    async def create(self, data: RecipeInput, *, origin: str, by: str, recipe_id: UUID | None = None) -> UUID:
+        recipe = await self.repository.add(data.title, origin, recipe_id)
         await self._write(recipe, data, by, "Created")
         return recipe.id
 
@@ -72,15 +76,26 @@ class RecipeService:
         recipe.updated_at = datetime.now(timezone.utc)
         if recipe.status == "published":
             self._refuse_problems(recipe)
+        # The published app reads name and photo from the roadmap, so they follow the recipe.
+        await self.db.execute(update(RoadmapNode).where(RoadmapNode.recipe_id == recipe.id).values(title=recipe.title, preview_image_url=recipe.image_url))
         # First the recipe: an extra version without a change would be confusing, a missing one is not.
         await self.db.commit()
         self.admin_db.add(RecipeVersion(recipe_id=recipe.id, data=as_input(recipe).model_dump(mode="json"), created_by=by, why=why))
         await self.admin_db.commit()
 
-    def _refuse_problems(self, recipe: Recipe) -> None:
+    @staticmethod
+    def _checks(recipe: Recipe) -> list[dict]:
         used = {row.ingredient.name for step in recipe.steps for row in step.ingredients}
-        failed = [c for c in publish_checks(recipe, foods_of(recipe), recalculate(recipe).problems, used) if not c["ok"]]
-        if failed:
+        return publish_checks(recipe, foods_of(recipe), recalculate(recipe).problems, used)
+
+    async def summaries(self, ids: list[UUID]) -> dict[UUID, dict]:
+        """What the review list needs about many recipes at once."""
+        return {recipe.id: {"title": recipe.title, "image_url": recipe.image_url, "status": recipe.status,
+                            "failed": [c["problem"] for c in self._checks(recipe) if not c["ok"]]}
+                for recipe in await self.repository.get_many(ids)}
+
+    def _refuse_problems(self, recipe: Recipe) -> None:
+        if failed := [c for c in self._checks(recipe) if not c["ok"]]:
             raise InvalidInputError(f"{recipe.title} cannot be published yet. {failed[0]['problem']}.")
 
     async def set_status(self, recipe_id: UUID, published: bool) -> dict:
@@ -105,6 +120,7 @@ class RecipeService:
         await self.db.delete(recipe)
         await self.db.commit()
         await self.admin_db.execute(delete(RecipeVersion).where(RecipeVersion.recipe_id == recipe_id))
+        await self.admin_db.execute(delete(StepPhoto).where(StepPhoto.recipe_id == recipe_id))
         await self.admin_db.commit()
 
     async def versions(self, recipe_id: UUID) -> list[dict]:

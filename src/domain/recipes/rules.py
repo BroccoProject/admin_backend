@@ -1,4 +1,5 @@
 """Everything the panel calculates about a recipe. No AI and no database, only code."""
+import re
 from dataclasses import dataclass, field
 
 from domain.recipes.units import to_grams
@@ -9,6 +10,8 @@ HIGH_PROTEIN_SHARE = 0.20  # of the energy, so a huge fatty meal does not count
 FEW_INGREDIENTS = 6
 # These may be listed without an amount ("salt to taste").
 WITHOUT_AMOUNT = {"spice", "fat"}
+# So may a lemon wedge next to the plate. It is too little to count.
+ON_THE_SIDE = re.compile(r"\b(to serve|for serving|garnish|optional|to taste)\b", re.I)
 
 PROTEIN_NAMES = {
     "poultry": [("turkey", "turkey"), ("", "chicken")],
@@ -24,6 +27,7 @@ class Food:
     name: str
     amount: float | None = None
     unit: str | None = None
+    prep_note: str | None = None
     kcal: float | None = None
     protein_g: float | None = None
     carbs_g: float | None = None
@@ -39,7 +43,7 @@ class Food:
     @property
     def grams(self) -> float | None:
         if self.amount is None:
-            return 0 if self.is_pantry or self.food_group in WITHOUT_AMOUNT else None
+            return 0 if self.is_pantry or self.food_group in WITHOUT_AMOUNT or ON_THE_SIDE.search(self.prep_note or "") else None
         return to_grams(float(self.amount), self.unit, self.grams_per_piece, self.grams_per_ml)
 
     @property

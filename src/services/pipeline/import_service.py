@@ -1,0 +1,262 @@
+"""What the pages "Add recipes" and "Review" show and do. The work itself happens in worker.py."""
+import re
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from domain.exceptions import InvalidInputError
+from domain.recipes.matching import dish_words
+from domain.recipes.models import RecipeInput
+from domain.recipes.rules import Food
+from domain.taxonomy import OPTIONS
+from infrastructure.ai.base import AIError
+from infrastructure.database.models import AppSetting, ImportBatch, ImportItem, Ingredient, Recipe, RecipeVersion
+from services.ingredients.ingredient_service import IngredientService
+from services.pipeline import forms
+from services.pipeline.checks import CHECKS
+from services.pipeline.photos import PhotoFinder
+from services.pipeline.pipeline import STEPS
+from services.recipes.recalculate import FOOD_FIELDS
+from services.recipes.recipe_service import RecipeService
+from services.settings.settings_service import SettingsService
+
+MAX_LINES = 40
+OPTION_HINTS = {
+    "under_20": "ready in 20 minutes or less", "under_30": "ready in 30 minutes or less", "few_ingredients": "at most 6 ingredients, without oil, salt and spices",
+    "one_pan": "cooked in a single pan, pot or tray", "air_fryer": "made in an air fryer", "no_cook": "nothing is heated",
+    "high_protein": "a main dish with at least 30 g of protein in a portion", "meat_free": "without meat and fish, but filling",
+}
+
+
+def name_from_link(link: str) -> str:
+    parts = [p for p in urlsplit(link).path.split("/") if re.search(r"[a-z]{3}", p, re.I)]
+    return re.sub(r"[-_]+|\.html?$", " ", parts[-1]).strip().capitalize()[:80] if parts else link[:80]
+
+
+class ImportService:
+    def __init__(self, db: AsyncSession, admin_db: AsyncSession, settings: SettingsService, photos: PhotoFinder):
+        self.db, self.admin_db, self.settings, self.photos = db, admin_db, settings, photos
+        self.recipes = RecipeService(db, admin_db)
+
+    # Adding
+    async def start(self, lines: list[str], option: str | None, by: str) -> UUID:
+        lines = list(dict.fromkeys(re.sub(r"\s+", " ", line).strip() for line in lines if line.strip()))
+        if not lines:
+            raise InvalidInputError("Enter at least one dish name or link.")
+        if len(lines) > MAX_LINES:
+            raise InvalidInputError(f"That is {len(lines)} lines. At most {MAX_LINES} fit in one run.")
+        items = []
+        for position, line in enumerate(lines):
+            link = line if re.match(r"https?://\S+$", line, re.I) else None
+            if not link and len(line) > 100:
+                raise InvalidInputError(f"Line {position + 1} is too long for a dish name. Use 'Paste recipe text' for a whole recipe.")
+            items.append(ImportItem(position=position, name=name_from_link(link) if link else line, link=link))
+        dishes = f"{len(items)} dishes" if len(items) > 1 else items[0].name
+        return await self._add(f"{OPTIONS[option]}, {dishes}" if option in OPTIONS else dishes, items, by)
+
+    async def paste(self, name: str, text: str, link: str | None, by: str) -> UUID:
+        if len(text) < 100:
+            raise InvalidInputError("This is too short for a recipe. Paste the ingredients and all steps.")
+        return await self._add(name, [ImportItem(position=0, name=name, pasted_text=text[:20_000], link=link or None)], by)
+
+    async def _add(self, name: str, items: list[ImportItem], by: str) -> UUID:
+        batch = ImportBatch(name=name, created_by=by, items=items)
+        self.admin_db.add(batch)
+        await self.admin_db.commit()
+        return batch.id
+
+    async def suggest(self, option: str | None, without: list[str]) -> list[str]:
+        titles = (await self.db.execute(select(Recipe.title).order_by(Recipe.created_at.desc()).limit(300))).scalars().all()
+        known = [*titles, *without]
+        wish = f"{OPTIONS[option]} ({OPTION_HINTS.get(option, 'a dish for this occasion')})" if option in OPTIONS else "different kinds of main dishes"
+        try:
+            answer = await (await self.settings.text_ai()).ask(
+                forms.DishNames, task="suggest", version=forms.VERSION, system=forms.SUGGEST, timeout=90,
+                prompt=f"Suggest 8 dishes for: {wish}\nWe already have these, suggest others: {', '.join(known) or 'nothing yet'}")
+        except AIError as error:
+            raise InvalidInputError(str(error)) from None
+        have = [dish_words(name) for name in known]
+        return [name for name in dict.fromkeys(answer.names) if dish_words(name) not in have][:5]
+
+    # Runs
+    async def _states(self, items: list[ImportItem]) -> dict[UUID, tuple[str, int, dict | None]]:
+        """The state people see: a finished dish is ready, or it still has problems that somebody has to look at."""
+        finished = [i for i in items if i.status == "review"]
+        recipes = await self.recipes.summaries([i.recipe_id for i in finished if i.recipe_id])
+        states = {i.id: (i.status, 0, None) for i in items}
+        for item in finished:
+            recipe = recipes.get(item.recipe_id)
+            if recipe is None:
+                states[item.id] = ("discarded", 0, None)
+            elif recipe["status"] == "published":
+                states[item.id] = ("published", 0, recipe)
+            else:
+                count = sum(not p["solved"] for p in item.problems) + len(recipe["failed"])
+                states[item.id] = ("check" if count else "ready", count, recipe)
+        return states
+
+    async def runs(self) -> dict:
+        batches = (await self.admin_db.execute(
+            select(ImportBatch).options(selectinload(ImportBatch.items)).order_by(ImportBatch.created_at.desc()).limit(20))).scalars().all()
+        states = await self._states([i for b in batches for i in b.items])
+        return {"runs": [self._summary(b, states) for b in batches], **await self.status()}
+
+    @staticmethod
+    def _summary(batch: ImportBatch, states: dict) -> dict:
+        counts = Counter(states[i.id][0] for i in batch.items)
+        return {"id": batch.id, "name": batch.name, "created_at": batch.created_at, "paused": batch.paused, "counts": counts,
+                "running": bool(counts["waiting"] + counts["running"])}
+
+    async def status(self) -> dict:
+        """Is the worker running, and how much of today's limit is left?"""
+        row = await self.admin_db.get(AppSetting, "worker")
+        value = row.value if row else {}
+        seen = datetime.fromisoformat(value["seen"]) if value.get("seen") else None
+        return {"worker": bool(seen and datetime.now(timezone.utc) - seen < timedelta(seconds=45)), "note": value.get("note"),
+                "today": await started_today(self.admin_db), "per_day": (await self.settings.settings()).recipes_per_day}
+
+    async def run(self, batch_id: UUID) -> dict:
+        batch = await self.admin_db.get(ImportBatch, batch_id, options=[selectinload(ImportBatch.items)])
+        if batch is None:
+            raise InvalidInputError("This run does not exist.")
+        states = await self._states(batch.items)
+        return {**self._summary(batch, states), **await self.status(), "items": [
+            {"id": i.id, "name": i.name, "state": states[i.id][0], "message": i.message, "recipe_id": i.recipe_id, "log": self._log(i)} for i in batch.items]}
+
+    @staticmethod
+    def _log(item: ImportItem) -> list[dict]:
+        return [{"key": key, "name": name, "by": by, "text": item.results.get(key, {}).get("text")} for key, (name, by) in STEPS.items()]
+
+    async def pause(self, batch_id: UUID, paused: bool) -> None:
+        batch = await self.admin_db.get(ImportBatch, batch_id)
+        if batch:
+            batch.paused = paused
+            await self.admin_db.commit()
+
+    async def again(self, item_id: UUID) -> None:
+        """Failed dishes go on at the step that failed. Skipped ones are added although a similar recipe exists."""
+        item = await self._item(item_id, ("failed", "skipped"))
+        results = dict(item.results)
+        if item.status == "skipped":
+            results["anyway"] = True
+        elif "base" not in results:  # Look for other pages.
+            results = {k: v for k, v in results.items() if k == "anyway"}
+        item.results, item.status, item.message, item.attempts, item.not_before = results, "waiting", None, 0, None
+        await self.admin_db.commit()
+
+    # Review
+    async def _item(self, item_id: UUID, statuses: tuple[str, ...] = ("review",)) -> ImportItem:
+        item = await self.admin_db.get(ImportItem, item_id)
+        if item is None or item.status not in statuses:
+            raise InvalidInputError("Somebody already finished this one. Reload the page.")
+        return item
+
+    async def queue(self) -> list[dict]:
+        items = (await self.admin_db.execute(
+            select(ImportItem).where(ImportItem.status == "review").order_by(ImportItem.finished_at))).scalars().all()
+        states = await self._states(items)
+        return [{"id": i.id, "title": recipe["title"], "image_url": recipe["image_url"], "state": state, "problems": count}
+                for i in items for state, count, recipe in [states[i.id]] if state in ("ready", "check")]
+
+    async def item(self, item_id: UUID) -> dict:
+        item = await self._item(item_id)
+        results, recipe = item.results, await self.recipes.detail(item.recipe_id)
+        data: RecipeInput = recipe["data"]
+        cards, lines = results["cards"]["cards"], {line["ingredient_id"]: line for line in results["match"]["lines"]}
+        known = {i.id: i for i in (await self.db.execute(
+            select(Ingredient).where(Ingredient.id.in_([line.ingredient_id for line in data.ingredients])))).scalars()}
+        same_length = len(cards) == len(data.steps)
+
+        def card(index: int, step) -> dict:
+            made = cards[index] if same_length else next((c for c in cards if c["title"] == step.title), {"quotes": []})
+            changed = made.get("instruction") != step.instruction or made.get("done_when") != step.done_when
+            return {"title": step.title, "instruction": step.instruction, "done_when": step.done_when, "duration_seconds": step.duration_seconds,
+                    "quotes": made["quotes"], "done_from": None if changed else made["done_from"], "changed": changed}
+
+        def ingredient(line) -> dict:
+            row = known[line.ingredient_id]
+            grams = Food(name=row.name, amount=line.amount, unit=line.unit, prep_note=line.prep_note, **{k: getattr(row, k) for k in FOOD_FIELDS}).grams
+            return {"id": row.id, "name": row.name, "confirmed": row.confirmed, "matched_to": row.matched_to, "allergens": row.allergens, "amount": line.amount, "unit": line.unit,
+                    "quotes": lines.get(str(row.id), {"quotes": []})["quotes"], "grams": None if grams is None else round(grams),
+                    "protein_g": None if grams is None or row.protein_g is None else round(grams * float(row.protein_g) / 100, 1)}
+
+        open_by_check = {}
+        for p in item.problems:
+            if not p["solved"]:
+                open_by_check.setdefault(p["check"], []).append(p["text"])
+        return {
+            "id": item.id, "recipe": recipe, "problems": item.problems,
+            "base": {k: results["base"]["page"].get(k) for k in ("url", "site", "title")}, "others": results["base"]["others"],
+            "cards": [card(i, s) for i, s in enumerate(data.steps)], "ingredients": [ingredient(line) for line in data.ingredients],
+            "photos": results["photos"]["candidates"],
+            "checks": [{"text": text, "by": by, "ok": key not in open_by_check, "problem": "; ".join(open_by_check.get(key, []))}
+                       for key, (text, by) in CHECKS.items()] + [{**{k: c[k] for k in ("text", "ok", "problem")}, "by": "Code"} for c in recipe["checks"]],
+        }
+
+    async def solve(self, item_id: UUID, key: str) -> None:
+        item = await self._item(item_id)
+        for problem in item.problems:
+            if problem["key"] == key and not problem["solved"] and problem.get("alias"):
+                await IngredientService(self.db).add_alias(UUID(problem["ingredient_id"]), problem["alias"])
+        item.problems = [{**p, "solved": p["solved"] or p["key"] == key} for p in item.problems]
+        await self.admin_db.commit()
+
+    async def find_photos(self, item_id: UUID, words: str) -> None:
+        item = await self._item(item_id)
+        found, all_answered = await self.photos.find(words)
+        if not found:
+            raise InvalidInputError("No free photo found with these words." if all_answered else "The photo services are busy. Try again in a minute.")
+        known = {photo["url"]: photo for photo in [*found, *item.results["photos"]["candidates"]]}
+        item.results = {**item.results, "photos": {**item.results["photos"], "candidates": list(known.values())[:16]}}
+        await self.admin_db.commit()
+
+    async def choose_photo(self, item_id: UUID, number: int, by: str) -> None:
+        item = await self._item(item_id)
+        candidates = item.results["photos"]["candidates"]
+        if not 0 <= number < len(candidates):
+            raise InvalidInputError("This photo does not exist.")
+        photo = await self.photos.save(candidates[number])
+        data = (await self.recipes.detail(item.recipe_id))["data"]
+        await self.recipes.save(item.recipe_id, data.model_copy(update=photo), by=by, why="Other photo")
+
+    async def publish(self, ids: list[UUID]) -> int:
+        if len(ids) > 1 and not (await self.settings.settings()).batch_publishing:
+            raise InvalidInputError("Publishing several recipes at once is switched off. See Connections and limits.")
+        items = [await self._item(item_id) for item_id in ids]
+        for item in items:
+            if any(not p["solved"] for p in item.problems):
+                raise InvalidInputError(f"{item.name} still has open problems.")
+        for item in items:
+            await self.recipes.set_status(item.recipe_id, published=True)
+            edits = select(func.count()).where(RecipeVersion.recipe_id == item.recipe_id, RecipeVersion.why.in_(("Edited", "Changed by AI")))
+            item.status, item.changed_by_hand = "published", bool((await self.admin_db.execute(edits)).scalar_one())
+            await self.admin_db.commit()
+        return len(items)
+
+    async def discard(self, item_id: UUID) -> None:
+        item = await self._item(item_id)
+        await self.recipes.delete(item.recipe_id)
+        item.status, item.recipe_id = "discarded", None
+        await self.admin_db.commit()
+
+    async def change(self, item_id: UUID, wish: str) -> None:
+        """AI writes the cards again. It gets the original facts, its last cards and the wish, never only the wish."""
+        item = await self._item(item_id)
+        item.results = {**{k: v for k, v in item.results.items() if k not in ("write", "cards")}, "last_draft": item.results["write"]["draft"]}
+        item.wish, item.status, item.attempts = wish.strip(), "waiting", 0
+        await self.admin_db.commit()
+
+    async def trust(self) -> dict:
+        """How often a recipe needed a change before it was published. It tells when publishing in groups is safe."""
+        rows = (await self.admin_db.execute(select(ImportItem.changed_by_hand).where(ImportItem.status == "published"))).scalars().all()
+        return {"published": len(rows), "changed": sum(bool(r) for r in rows)}
+
+
+async def started_today(db: AsyncSession) -> int:
+    midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    return (await db.execute(select(func.count()).where(ImportItem.started_at >= midnight))).scalar_one()

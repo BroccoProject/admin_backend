@@ -5,12 +5,13 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from api.dependencies.auth import CanDeleteRecipes, CanReadRecipes, CanWriteRecipes
-from api.dependencies.services import get_recipe_service
+from api.dependencies.services import get_recipe_service, get_settings_service
 from domain.auth.models import AdminUser
 from domain.recipes.models import RecipeInput
 from infrastructure.storage import MAX_BYTES, save_photo
 from services.recipes.recipe_service import RecipeService
-from services.recipes.videos import look_up
+from services.recipes.videos import look_up, search
+from services.settings.settings_service import SettingsService
 
 router = APIRouter(tags=["Recipes"])
 
@@ -21,6 +22,10 @@ class NewRecipe(BaseModel):
 
 class Link(BaseModel):
     url: str
+
+
+class Words(BaseModel):
+    words: str = Field(min_length=2, max_length=100)
 
 
 @router.get("/overview", dependencies=[CanReadRecipes])
@@ -80,6 +85,11 @@ async def restore_version(recipe_id: UUID, version_id: UUID, user: AdminUser = C
 @router.post("/photos", dependencies=[CanWriteRecipes])
 async def upload_photo(file: UploadFile):
     return {"url": await run_in_threadpool(save_photo, await file.read(MAX_BYTES + 1))}
+
+
+@router.post("/videos/search", dependencies=[CanWriteRecipes])
+async def search_videos(body: Words, settings: SettingsService = Depends(get_settings_service)):
+    return await search(body.words, (await settings.connection("youtube")).secret)
 
 
 @router.post("/videos/look-up", dependencies=[CanWriteRecipes])

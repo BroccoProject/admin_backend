@@ -37,21 +37,23 @@ class RecipeRepository:
             .offset((page - 1) * page_size).limit(page_size))
         return [tuple(row) for row in rows], total
 
-    async def get(self, recipe_id: UUID) -> Recipe:
-        recipe = (await self.db.execute(
-            select(Recipe).where(Recipe.id == recipe_id).options(
+    async def get_many(self, ids: list[UUID]) -> list[Recipe]:
+        return list((await self.db.execute(
+            select(Recipe).where(Recipe.id.in_(ids)).options(
                 selectinload(Recipe.ingredients).selectinload(RecipeIngredient.ingredient),
                 selectinload(Recipe.steps).selectinload(RecipeStep.ingredients).selectinload(StepIngredient.ingredient),
                 selectinload(Recipe.steps).selectinload(RecipeStep.technique),
                 selectinload(Recipe.steps).selectinload(RecipeStep.items),
                 selectinload(Recipe.videos),
-            ).execution_options(populate_existing=True))).scalar_one_or_none()
-        if recipe is None:
-            raise InvalidInputError("This recipe does not exist any more.")
-        return recipe
+            ).execution_options(populate_existing=True))).scalars())
 
-    async def add(self, title: str, origin: str) -> Recipe:
-        recipe = Recipe(title=title, origin=origin)
+    async def get(self, recipe_id: UUID) -> Recipe:
+        if not (found := await self.get_many([recipe_id])):
+            raise InvalidInputError("This recipe does not exist any more.")
+        return found[0]
+
+    async def add(self, title: str, origin: str, recipe_id: UUID | None = None) -> Recipe:
+        recipe = Recipe(title=title, origin=origin, **({"id": recipe_id} if recipe_id else {}))
         self.db.add(recipe)
         await self.db.flush()
         return await self.get(recipe.id)

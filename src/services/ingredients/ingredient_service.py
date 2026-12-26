@@ -44,6 +44,14 @@ class IngredientService:
         await self.db.commit()
         return row.id
 
+    async def add_alias(self, ingredient_id: UUID, alias: str) -> None:
+        """Next time this name is known. It never moves a name that belongs to another ingredient."""
+        rows = (await self.db.execute(select(Ingredient))).scalars().all()
+        if not any(alias == row.name.lower() or alias in row.aliases for row in rows):
+            row = next(row for row in rows if row.id == ingredient_id)
+            row.aliases = [*row.aliases, alias]
+            await self.db.commit()
+
     async def confirm(self, ids: list[UUID]) -> int:
         rows = list((await self.db.execute(select(Ingredient).where(Ingredient.id.in_(ids)))).scalars())
         for row in rows:
@@ -68,6 +76,9 @@ class IngredientService:
         changed = []
         for item in starting_ingredients():
             row = rows.get(item.name)
+            if row is not None and not row.confirmed and row.kcal is not None and row.grams_per_ml is None:
+                row.grams_per_ml = item.grams_per_ml
+                changed.append(row)
             if row is None and item.name in taken or row is not None and (row.confirmed or row.kcal is not None):
                 continue
             if row is None:

@@ -88,3 +88,10 @@ def test_video_links(link, expected):
 def test_other_links_are_refused(link):
     with pytest.raises(InvalidInputError):
         read_link(link)
+
+
+def test_a_lemon_to_serve_needs_no_amount():
+    chicken = Food("chicken", 300, "g", kcal=100, protein_g=20, carbs_g=0, fat_g=2)
+    lemon = {"name": "lemon", "food_group": "fruit", "kcal": 29, "protein_g": 1, "carbs_g": 9, "fat_g": 0}
+    assert calculate([chicken, Food(**lemon)], 2, 20, [], []).problems == ["lemon has no amount"]
+    assert calculate([chicken, Food(**lemon, prep_note="wedges, to serve")], 2, 20, [], []).kcal == 150
