@@ -5,8 +5,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from domain.exceptions import ResourceInUseError
 
 from api.schemas.category import (
-    CategoryCreate,
-    CategoryUpdate,
     CategoryResponse,
     CategoryListResponse,
     CategoryCreateWithNodes,

@@ -2,7 +2,7 @@ from uuid import UUID
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from infrastructure.database.models.admin_auth.admin_profile import AdminProfile

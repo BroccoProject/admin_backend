@@ -1,8 +1,8 @@
 from uuid import UUID, uuid4
 from datetime import datetime
 from sqlalchemy import String, text, ForeignKey, Enum as SAEnum
-from sqlalchemy.orm import Mapped, mapped_column, relationship
-from sqlalchemy.dialects.postgresql import UUID as PG_UUID, TIMESTAMP
+from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.dialects.postgresql import TIMESTAMP
 from sqlalchemy import Index, CheckConstraint, UniqueConstraint
 
 from infrastructure.database.connection_admin import AdminBase

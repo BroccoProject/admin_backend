@@ -1,10 +1,8 @@
 from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy import select
-from passlib.context import CryptContext
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
+from infrastructure.auth.passwords import check_password, hash_password
 from infrastructure.database.repositories.admin_repository import SQLAdminRepository
 from infrastructure.database.models.admin_auth.admin_profile import AdminProfile
 from infrastructure.database.models.admin_auth.access_request import AccessRequest
@@ -94,7 +92,7 @@ class AdminService:
         if existing:
             raise HTTPException(status_code=409, detail="Email already registered")
             
-        hashed_password = pwd_context.hash(password)
+        hashed_password = hash_password(password)
         await self.repository.create_profile(
             email=email,
             role='viewer',
@@ -114,7 +112,7 @@ class AdminService:
         if profile.auth_provider != 'local' or not profile.password_hash:
             raise HTTPException(status_code=401, detail="Invalid email or password")
             
-        if not pwd_context.verify(password, profile.password_hash):
+        if not check_password(password, profile.password_hash):
             raise HTTPException(status_code=401, detail="Invalid email or password")
             
         return profile

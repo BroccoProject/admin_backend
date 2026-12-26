@@ -1,7 +1,6 @@
-import math
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from sqlalchemy import select, func, delete
+from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
 
@@ -12,7 +11,7 @@ from infrastructure.database.models.roadmap.user_completed_node import UserCompl
 
 from domain.categories.ports import ICategoryRepository
 from domain.categories.models import CategoryDomain
-from domain.exceptions import ResourceInUseError
+from domain.exceptions import InvalidInputError, ResourceInUseError
 
 
 class SQLCategoryRepository(ICategoryRepository):
@@ -120,35 +119,50 @@ class SQLCategoryRepository(ICategoryRepository):
 
     async def create_category_with_nodes(self, data: dict, nodes_data: list[dict]) -> CategoryDomain:
         category = Category(**data)
-        category.total_nodes = len(nodes_data)
         self.db.add(category)
         await self.db.flush()
-
-        created_nodes = []
-        for node_data in nodes_data:
-            node = RoadmapNode(
-                category_id=category.id,
-                recipe_id=node_data.get("recipe_id"),
-                title=node_data.get("title"),
-                map_column=node_data.get("x"),
-                map_row=node_data.get("y"),
-                prerequisite_ids=[]
-            )
-            self.db.add(node)
-            created_nodes.append((node, node_data.get("prerequisite_indices", [])))
-
-        await self.db.flush()
-
-        for node, prereq_indices in created_nodes:
-            prereq_ids = []
-            for idx in prereq_indices:
-                if 0 <= idx < len(created_nodes):
-                    prereq_ids.append(created_nodes[idx][0].id)
-            node.prerequisite_ids = prereq_ids
-
+        await self._save_nodes(category, nodes_data)
         await self.db.commit()
         await self.db.refresh(category)
         return self._to_domain(category)
+
+    async def _save_nodes(self, category: Category, nodes_data: list[dict]) -> None:
+        """Update dishes in place. Finished dishes of users point at the node id, so it must not change."""
+        recipe_ids = [n["recipe_id"] for n in nodes_data if n.get("recipe_id")]
+        if len(recipe_ids) != len(set(recipe_ids)):
+            raise InvalidInputError("The same dish is on this roadmap twice.")
+
+        result = await self.db.execute(select(RoadmapNode).where(RoadmapNode.category_id == category.id))
+        existing = list(result.scalars().all())
+        by_id = {node.id: node for node in existing}
+        by_recipe = {node.recipe_id: node for node in existing if node.recipe_id}
+
+        # Ids are matched first, so a dish without an id cannot take the node of another one.
+        matched = [by_id.get(data.get("id")) for data in nodes_data]
+        used = {node.id for node in matched if node}
+        nodes: list[RoadmapNode] = []
+        for data, node in zip(nodes_data, matched):
+            if node is None:
+                candidate = by_recipe.get(data.get("recipe_id"))
+                node = candidate if candidate is not None and candidate.id not in used else None
+            if node is None:
+                node = RoadmapNode(id=uuid4(), category_id=category.id)
+                self.db.add(node)
+            used.add(node.id)
+            node.recipe_id = data.get("recipe_id")
+            node.title = data["title"]
+            node.map_column = data["x"]
+            node.map_row = data["y"]
+            nodes.append(node)
+
+        for node, data in zip(nodes, nodes_data):
+            node.prerequisite_ids = [
+                nodes[i].id for i in data.get("prerequisite_indices", []) if 0 <= i < len(nodes)
+            ]
+        for node in existing:
+            if node.id not in used:
+                await self.db.delete(node)
+        category.total_nodes = len(nodes)
 
     async def update_category(self, category_id: UUID, data: dict) -> CategoryDomain | None:
         result = await self.db.execute(select(Category).where(Category.id == category_id))
@@ -169,39 +183,9 @@ class SQLCategoryRepository(ICategoryRepository):
         if not category:
             return None
 
-        # Update category metadata
-        category.total_nodes = len(nodes_data)
         for field, value in data.items():
             setattr(category, field, value)
-
-        # Delete existing nodes
-        await self.db.execute(
-            delete(RoadmapNode).where(RoadmapNode.category_id == category_id)
-        )
-        await self.db.flush()
-
-        # Create new nodes
-        created_nodes = []
-        for node_data in nodes_data:
-            node = RoadmapNode(
-                category_id=category.id,
-                recipe_id=node_data.get("recipe_id"),
-                title=node_data.get("title"),
-                map_column=node_data.get("x"),
-                map_row=node_data.get("y"),
-                prerequisite_ids=[]
-            )
-            self.db.add(node)
-            created_nodes.append((node, node_data.get("prerequisite_indices", [])))
-
-        await self.db.flush()
-
-        for node, prereq_indices in created_nodes:
-            prereq_ids = []
-            for idx in prereq_indices:
-                if 0 <= idx < len(created_nodes):
-                    prereq_ids.append(created_nodes[idx][0].id)
-            node.prerequisite_ids = prereq_ids
+        await self._save_nodes(category, nodes_data)
 
         await self.db.commit()
         await self.db.refresh(category)

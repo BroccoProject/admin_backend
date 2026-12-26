@@ -8,12 +8,13 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from alembic import context
 import sqlalchemy as sa
 from core.config import settings
+from core.db_guard import require_local
 
 from infrastructure.database.connection_admin import AdminBase
-from infrastructure.database.models.admin_auth.admin_profile import AdminProfile
-from infrastructure.database.models.admin_auth.access_request import AccessRequest
+import infrastructure.database.models  # noqa: F401  registers every table
 
 config = context.config
+require_local(settings.DATABASE_URL_ADMIN)
 config.set_main_option("sqlalchemy.url", settings.DATABASE_URL_ADMIN)
 
 if config.config_file_name is not None:

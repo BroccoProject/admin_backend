@@ -1,0 +1,335 @@
+# The starting list of ingredients.
+# name | exact name in foods.csv.gz | group | allergens | grams per piece | flags | other names
+# Flags: m = contains meat or fish, p = pantry (does not count for "Few ingredients"), dN = N grams per millilitre,
+#        a = only the closest entry, so it has to be confirmed by itself
+chicken breast | Chicken, broiler or fryers, breast, skinless, boneless, meat only, raw | poultry | | 175 | m | chicken breast fillet, chicken breasts, chicken cutlet
+chicken thigh | Chicken, broilers or fryers, dark meat, thigh, meat only, raw | poultry | | 100 | m | boneless chicken thighs, chicken thighs
+chicken thigh with skin | Chicken, broilers or fryers, thigh, meat and skin, raw | poultry | | 150 | m | bone-in chicken thighs
+chicken drumstick | Chicken, broilers or fryers, drumstick, meat and skin, raw | poultry | | 80 | m | chicken legs, drumsticks
+chicken wing | Chicken, broilers or fryers, wing, meat and skin, raw | poultry | | 50 | m | chicken wings
+whole chicken | Chicken, broilers or fryers, meat and skin, raw | poultry | | 1000 | m |
+chicken mince | Chicken, ground, raw | poultry | | | m | ground chicken, minced chicken
+turkey breast | Turkey, whole, breast, meat only, raw | poultry | | | m |
+turkey mince | Turkey, Ground, raw | poultry | | | m | ground turkey, minced turkey
+duck breast | Duck, domesticated, meat and skin, raw | poultry | | 200 | m |
+beef mince | Beef, ground, 80% lean meat / 20% fat, raw | meat | | | m | ground beef, minced beef, hamburger meat
+lean beef mince | Beef, ground, 95% lean meat / 5% fat, raw | meat | | | m | lean ground beef, extra lean ground beef
+sirloin steak | Beef, top sirloin, steak, separable lean only, trimmed to 1/8" fat, choice, raw | meat | | 225 | m | beef sirloin, rump steak
+ribeye steak | Beef, rib eye steak/roast, boneless, lip-on, separable lean and fat, trimmed to 1/8" fat, choice, raw | meat | | 280 | m | rib eye, entrecote
+flank steak | Beef, flank, steak, separable lean only, trimmed to 0" fat, choice, raw | meat | | 600 | m | bavette
+beef tenderloin | Beef, tenderloin, steak, separable lean only, trimmed to 1/8" fat, choice, raw | meat | | 180 | m | fillet steak, filet mignon
+beef chuck | Beef, chuck, arm pot roast, separable lean only, trimmed to 1/8" fat, choice, raw | meat | | | m | stewing beef, stew meat, beef stew meat, braising steak
+pork loin | Pork, fresh, loin, whole, separable lean only, raw | meat | | | m | pork loin chops, boneless pork chops
+pork chop | Pork, fresh, loin, center loin (chops), bone-in, separable lean and fat, raw | meat | | 200 | m | pork chops
+pork tenderloin | Pork, fresh, loin, tenderloin, separable lean only, raw | meat | | 450 | m | pork fillet
+pork shoulder | Pork, fresh, shoulder, whole, separable lean and fat, raw | meat | | | m | pork butt, boston butt
+pork belly | Pork, fresh, belly, raw | meat | | | m |
+pork mince | Pork, fresh, ground, raw | meat | | | m | ground pork, minced pork
+bacon | Pork, cured, bacon, unprepared | meat | | 25 | m | streaky bacon, bacon rashers, bacon slices, pancetta
+ham | Ham, sliced, regular (approximately 11% fat) | meat | | 28 | m | cooked ham
+chorizo | Sausage, pork, chorizo, link or ground, raw | meat | | 60 | m | chorizo sausage
+italian sausage | Sausage, Italian, pork, mild, raw | meat | | 100 | m | pork sausage, pork sausages, sausage
+lamb mince | Lamb, ground, raw | meat | | | m | ground lamb, minced lamb
+lamb shoulder | Lamb, shoulder, whole (arm and blade), separable lean and fat, trimmed to 1/4" fat, choice, raw | meat | | | m | lamb stew meat
+lamb chop | Lamb, loin, separable lean and fat, trimmed to 1/4" fat, choice, raw | meat | | 110 | m | lamb chops
+salmon | Fish, salmon, Atlantic, farmed, raw | fish | fish | 150 | m | salmon fillet, salmon fillets
+smoked salmon | Fish, salmon, chinook, smoked | fish | fish | 20 | m | lox
+cod | Fish, cod, Atlantic, raw | fish | fish | 150 | m | cod fillet, cod fillets, white fish
+tuna steak | Fish, tuna, fresh, yellowfin, raw | fish | fish | 170 | m | fresh tuna
+canned tuna | Fish, tuna, light, canned in water, without salt, drained solids | fish | fish | | m | tuna, tinned tuna, tuna in water
+sea bass | Fish, sea bass, mixed species, raw | fish | fish | 150 | m | sea bass fillet
+trout | Fish, trout, rainbow, farmed, raw | fish | fish | 150 | m |
+mackerel | Fish, mackerel, Atlantic, raw | fish | fish | 110 | m |
+anchovy | Fish, anchovy, european, canned in oil, drained solids | fish | fish | 4 | m | anchovies, anchovy fillets
+sardines | Fish, sardine, Atlantic, canned in oil, drained solids with bone | fish | fish | 25 | m |
+prawns | Crustaceans, shrimp, raw | seafood | shellfish | 12 | m | shrimp, king prawns, large shrimp, jumbo shrimp
+scallops | Mollusks, scallop, mixed species, raw | seafood | molluscs | 25 | m | sea scallops
+mussels | Mollusks, mussel, blue, raw | seafood | molluscs | 12 | m |
+squid | Mollusks, squid, mixed species, raw | seafood | molluscs | | m | calamari
+egg | Egg, whole, raw, fresh | egg | eggs | 50 | | eggs, large egg, large eggs
+egg yolk | Egg, yolk, raw, fresh | egg | eggs | 17 | | egg yolks
+egg white | Egg, white, raw, fresh | egg | eggs | 33 | | egg whites
+milk | Milk, whole, 3.25% milkfat, with added vitamin D | dairy | milk | | | whole milk
+semi-skimmed milk | Milk, reduced fat, fluid, 2% milkfat, with added vitamin A and vitamin D | dairy | milk | | | 2% milk, low-fat milk
+buttermilk | Milk, buttermilk, fluid, whole | dairy | milk | | |
+heavy cream | Cream, fluid, heavy whipping | dairy | milk | | | double cream, whipping cream, heavy whipping cream, cream
+single cream | Cream, fluid, light (coffee cream or table cream) | dairy | milk | | | light cream, cooking cream
+half and half | Cream, fluid, half and half | dairy | milk | | | half-and-half
+sour cream | Cream, sour, cultured | dairy | milk | | | soured cream, creme fraiche, crème fraîche
+greek yogurt | Yogurt, Greek, plain, whole milk | dairy | milk | | | plain greek yogurt, greek yoghurt, greek-style yogurt
+fat-free greek yogurt | Yogurt, Greek, nonfat, plain, CHOBANI | dairy | milk | | | 0% greek yogurt, nonfat greek yogurt, skyr
+yogurt | Yogurt, plain, whole milk | dairy | milk | | | plain yogurt, natural yogurt, yoghurt
+butter | Butter, salted | fat | milk | | | salted butter
+unsalted butter | Butter, without salt | fat | milk | | |
+ghee | Butter oil, anhydrous | fat | milk | | | clarified butter
+parmesan | Cheese, parmesan, hard | dairy | milk | | d0.42 | parmesan cheese, parmigiano reggiano, parmigiano-reggiano, grated parmesan, parmesan cheese grated
+pecorino | Cheese, romano | dairy | milk | | d0.42 | pecorino romano, romano cheese
+cheddar | Cheese, cheddar | dairy | milk | | | cheddar cheese, sharp cheddar
+mozzarella | Cheese, mozzarella, whole milk | dairy | milk | 125 | | fresh mozzarella, mozzarella cheese, shredded mozzarella
+feta | Cheese, feta | dairy | milk | | | feta cheese
+halloumi | Cheese, feta | dairy | milk | 225 | a | halloumi cheese
+goat cheese | Cheese, goat, soft type | dairy | milk | | | goats cheese, goat's cheese, chevre
+gruyere | Cheese, gruyere | dairy | milk | | | gruyère, gruyere cheese
+swiss cheese | Cheese, swiss | dairy | milk | 25 | | emmental
+gouda | Cheese, gouda | dairy | milk | | |
+blue cheese | Cheese, blue | dairy | milk | | | gorgonzola, roquefort
+cream cheese | Cheese, cream | dairy | milk | | | philadelphia
+ricotta | Cheese, ricotta, whole milk | dairy | milk | | | ricotta cheese
+cottage cheese | Cheese, cottage, lowfat, 2% milkfat | dairy | milk | | |
+mascarpone | Cheese, cream | dairy | milk | | a |
+paneer | Cheese, white, queso blanco | dairy | milk | | | queso blanco
+condensed milk | Milk, canned, condensed, sweetened | dairy | milk | | | sweetened condensed milk
+evaporated milk | Milk, canned, evaporated, with added vitamin D and without added vitamin A | dairy | milk | | |
+tofu | Tofu, raw, firm, prepared with calcium sulfate | pulse | soy | 280 | | firm tofu, extra-firm tofu, extra firm tofu
+silken tofu | Tofu, soft, prepared with calcium sulfate and magnesium chloride (nigari) | pulse | soy | | | soft tofu
+tempeh | Tempeh | pulse | soy | | |
+edamame | Edamame, frozen, unprepared | pulse | soy | | | soybeans
+chickpeas | Chickpeas (garbanzo beans, bengal gram), mature seeds, canned, drained solids | pulse | | | | canned chickpeas, garbanzo beans, tinned chickpeas
+dried chickpeas | Chickpeas (garbanzo beans, bengal gram), mature seeds, raw | pulse | | | |
+black beans | Beans, black, mature seeds, canned, low sodium | pulse | | | | canned black beans
+kidney beans | Beans, kidney, red, mature seeds, canned, drained solids | pulse | | | | red kidney beans, canned kidney beans
+white beans | Beans, white, mature seeds, canned | pulse | | | | cannellini beans, butter beans, great northern beans, navy beans
+pinto beans | Beans, pinto, canned, drained solids | pulse | | | |
+baked beans | Beans, baked, canned, plain or vegetarian | pulse | | | |
+red lentils | Lentils, pink or red, raw | pulse | | | | split red lentils, masoor dal
+lentils | Lentils, raw | pulse | | | | green lentils, brown lentils, puy lentils
+peas | Peas, green, frozen, unprepared | vegetable | | | | frozen peas, green peas, petits pois
+spaghetti | Pasta, dry, enriched | grain | gluten | | | dried spaghetti
+pasta | Pasta, dry, enriched | grain | gluten | | | dried pasta, penne, rigatoni, fusilli, linguine, macaroni, farfalle, tagliatelle, bucatini, elbow macaroni, orzo
+fresh pasta | Pasta, fresh-refrigerated, plain, as purchased | grain | gluten, eggs | | |
+wholewheat pasta | Pasta, whole-wheat, dry | grain | gluten | | | whole wheat pasta, whole wheat spaghetti
+lasagne sheets | Pasta, dry, enriched | grain | gluten | 20 | | lasagna noodles, lasagna sheets
+egg noodles | Noodles, egg, dry, enriched | grain | gluten, eggs | | | medium egg noodles
+rice noodles | Rice noodles, dry | grain | | | | flat rice noodles, pad thai noodles, vermicelli
+ramen noodles | Noodles, japanese, somen, dry | grain | gluten | | a | udon noodles, soba noodles
+white rice | Rice, white, long-grain, regular, raw, enriched | grain | | | | rice, long grain rice, long-grain rice, basmati rice, jasmine rice
+brown rice | Rice, brown, long-grain, raw | grain | | | |
+risotto rice | Rice, white, short-grain, raw, unenriched | grain | | | | arborio rice, arborio, sushi rice, short grain rice
+couscous | Couscous, dry | grain | gluten | | |
+bulgur | Bulgur, dry | grain | gluten | | | bulgur wheat
+quinoa | Quinoa, uncooked | grain | | | |
+rolled oats | Cereals, oats, regular and quick, not fortified, dry | grain | gluten | | d0.34 | oats, porridge oats, old-fashioned oats, old fashioned oats, quick oats
+polenta | Cornmeal, degermed, enriched, yellow | grain | | | | cornmeal
+pearl barley | Barley, pearled, raw | grain | gluten | | |
+plain flour | Wheat flour, white, all-purpose, enriched, bleached | grain | gluten | | | all-purpose flour, all purpose flour, flour, white flour
+bread flour | Wheat flour, white, bread, enriched | grain | gluten | | | strong white flour
+self-raising flour | Wheat flour, white, all-purpose, self-rising, enriched | grain | gluten | | | self-rising flour
+wholewheat flour | Wheat flour, whole-grain | grain | gluten | | | whole wheat flour, wholemeal flour
+almond flour | Nuts, almonds, blanched | nut_seed | nuts | | d0.41 | ground almonds, almond meal
+cornflour | Cornstarch | grain | | | p | cornstarch, corn starch
+breadcrumbs | Bread, crumbs, dry, grated, plain | grain | gluten | | | bread crumbs, dried breadcrumbs, dry breadcrumbs
+panko breadcrumbs | Bread, crumbs, dry, grated, plain | grain | gluten | | d0.21 | panko, panko bread crumbs
+white bread | Bread, white, commercially prepared (includes soft bread crumbs) | grain | gluten | 30 | | bread, sandwich bread, toast bread
+wholewheat bread | Bread, whole-wheat, commercially prepared | grain | gluten | 32 | | whole wheat bread, wholemeal bread
+sourdough bread | Bread, french or vienna (includes sourdough) | grain | gluten | 50 | | baguette, crusty bread, ciabatta, french bread
+burger bun | Rolls, hamburger or hotdog, plain | grain | gluten | 50 | | burger buns, hamburger buns, brioche buns
+pitta bread | Bread, pita, white, enriched | grain | gluten | 60 | | pita, pita bread, pitas
+naan | Bread, naan, plain, commercially prepared, refrigerated | grain | gluten | 90 | | naan bread, flatbread, flatbreads
+flour tortilla | Tortillas, ready-to-bake or -fry, flour, refrigerated | grain | gluten | 45 | | flour tortillas, tortilla, tortillas, tortilla wraps, wraps
+corn tortilla | Tortillas, ready-to-bake or -fry, corn | grain | | 24 | | corn tortillas
+puff pastry | Puff pastry, frozen, ready-to-bake | grain | gluten | 245 | | puff pastry sheet
+filo pastry | Phyllo dough | grain | gluten | 19 | | phyllo dough, phyllo
+onion | Onions, raw | vegetable | | 110 | | onions, yellow onion, brown onion, white onion
+red onion | Onions, raw | vegetable | | 110 | | red onions
+spring onion | Onions, spring or scallions (includes tops and bulb), raw | vegetable | | 15 | | spring onions, scallion, scallions, green onion, green onions
+shallot | Shallots, raw | vegetable | | 25 | | shallots
+leek | Leeks, (bulb and lower leaf-portion), raw | vegetable | | 90 | | leeks
+garlic | Garlic, raw | vegetable | | 3 | | garlic cloves, garlic clove, cloves garlic, cloves of garlic
+ginger | Ginger root, raw | vegetable | | 15 | | fresh ginger, ginger root, root ginger
+carrot | Carrots, raw | vegetable | | 60 | | carrots
+celery | Celery, raw | vegetable | celery | 40 | | celery stalk, celery stalks, celery sticks, celery ribs
+potato | Potatoes, flesh and skin, raw | vegetable | | 170 | | potatoes, russet potatoes, yukon gold potatoes, baby potatoes, new potatoes
+sweet potato | Sweet potato, raw, unprepared | vegetable | | 130 | | sweet potatoes
+tomato | Tomatoes, red, ripe, raw, year round average | vegetable | | 120 | | tomatoes, plum tomatoes, roma tomatoes
+cherry tomatoes | Tomatoes, red, ripe, raw, year round average | vegetable | | 17 | | cherry tomato, grape tomatoes
+canned chopped tomatoes | Tomatoes, red, ripe, canned, packed in tomato juice | vegetable | | | | chopped tomatoes, diced tomatoes, canned tomatoes, canned diced tomatoes, tinned tomatoes, whole peeled tomatoes
+crushed tomatoes | Tomato products, canned, puree, without salt added | vegetable | | | | passata, tomato puree, strained tomatoes
+tomato sauce | Tomato products, canned, sauce | vegetable | | | | marinara sauce, canned tomato sauce
+tomato paste | Tomato products, canned, paste, without salt added | vegetable | | | | concentrated tomato puree
+sun-dried tomatoes | Tomatoes, sun-dried, packed in oil, drained | vegetable | | 3 | | sundried tomatoes
+red pepper | Peppers, sweet, red, raw | vegetable | | 120 | | red bell pepper, bell pepper, bell peppers, red bell peppers, red peppers
+green pepper | Peppers, sweet, green, raw | vegetable | | 120 | | green bell pepper, green bell peppers
+yellow pepper | Peppers, sweet, yellow, raw | vegetable | | 120 | | yellow bell pepper, orange bell pepper
+red chilli | Peppers, hot chili, red, raw | vegetable | | 15 | | red chili, fresh chilli, thai chili, bird's eye chilli, red chillies
+jalapeno | Peppers, jalapeno, raw | vegetable | | 14 | | jalapeño, jalapenos, jalapeno pepper, green chilli, green chili
+courgette | Squash, summer, zucchini, includes skin, raw | vegetable | | 200 | | zucchini, courgettes
+aubergine | Eggplant, raw | vegetable | | 450 | | eggplant, aubergines
+cucumber | Cucumber, with peel, raw | vegetable | | 300 | | cucumbers, english cucumber
+broccoli | Broccoli, raw | vegetable | | 300 | | broccoli florets, head of broccoli, tenderstem broccoli, broccolini
+cauliflower | Cauliflower, raw | vegetable | | 575 | | cauliflower florets
+white cabbage | Cabbage, raw | vegetable | | 900 | | cabbage, green cabbage
+red cabbage | Cabbage, red, raw | vegetable | | 850 | |
+chinese cabbage | Cabbage, chinese (pe-tsai), raw | vegetable | | 800 | | napa cabbage
+pak choi | Cabbage, chinese (pak-choi), raw | vegetable | | 150 | | bok choy, baby bok choy
+brussels sprouts | Brussels sprouts, raw | vegetable | | 19 | |
+kale | Kale, raw | vegetable | | | | cavolo nero
+spinach | Spinach, raw | vegetable | | | | baby spinach, fresh spinach
+frozen spinach | Spinach, frozen, chopped or leaf, unprepared | vegetable | | | |
+lettuce | Lettuce, cos or romaine, raw | vegetable | | 300 | | romaine, romaine lettuce, iceberg lettuce, little gem lettuce
+rocket | Arugula, raw | vegetable | | | | arugula
+green beans | Beans, snap, green, raw | vegetable | | 5 | | fine green beans
+asparagus | Asparagus, raw | vegetable | | 16 | | asparagus spears
+sugar snap peas | Peas, edible-podded, raw | vegetable | | 3 | | mangetout, snow peas
+sweetcorn | Corn, sweet, yellow, canned, whole kernel, drained solids | vegetable | | | | corn, canned corn, corn kernels
+corn on the cob | Corn, sweet, yellow, raw | vegetable | | 100 | | ears of corn, ear of corn
+mushrooms | Mushrooms, white, raw | vegetable | | 18 | | button mushrooms, white mushrooms, chestnut mushrooms, cremini mushrooms
+portobello mushroom | Mushrooms, portabella, raw | vegetable | | 85 | | portobello mushrooms
+shiitake mushrooms | Mushrooms, shiitake, raw | vegetable | | 19 | |
+butternut squash | Squash, winter, butternut, raw | vegetable | | 900 | |
+pumpkin puree | Pumpkin, canned, without salt | vegetable | | | | pumpkin
+beetroot | Beets, raw | vegetable | | 80 | | beets
+radish | Radishes, raw | vegetable | | 5 | | radishes
+fennel | Fennel, bulb, raw | vegetable | | 235 | | fennel bulb
+parsnip | Parsnips, raw | vegetable | | 120 | | parsnips
+bean sprouts | Mung beans, mature seeds, sprouted, raw | vegetable | | | | beansprouts
+sauerkraut | Sauerkraut, canned, solids and liquids | vegetable | | | |
+kimchi | Cabbage, kimchi | vegetable | fish | | |
+gherkin | Pickles, cucumber, dill or kosher dill | vegetable | | 35 | | pickles, dill pickles, gherkins, pickled cucumber
+olives | Olives, ripe, canned (small-extra large) | vegetable | | 4 | | black olives, kalamata olives, green olives
+capers | Capers, canned | condiment | | | |
+avocado | Avocados, raw, all commercial varieties | fruit | | 150 | | avocados
+lemon | Lemons, raw, without peel | fruit | | 60 | | lemons, lemon wedges
+lemon juice | Lemon juice, raw | fruit | | | | juice of lemon, fresh lemon juice
+lemon zest | Lemon peel, raw | fruit | | | p | zest of lemon
+lime | Limes, raw | fruit | | 67 | | limes, lime wedges
+lime juice | Lime juice, raw | fruit | | | | juice of lime, fresh lime juice
+orange | Oranges, raw, all commercial varieties | fruit | | 130 | | oranges
+orange juice | Orange juice, raw | fruit | | | |
+apple | Apples, raw, with skin | fruit | | 180 | | apples, granny smith apples
+banana | Bananas, raw | fruit | | 118 | | bananas, ripe bananas
+strawberries | Strawberries, raw | fruit | | 12 | | strawberry
+blueberries | Blueberries, raw | fruit | | | |
+raspberries | Raspberries, raw | fruit | | | |
+mixed berries | Blackberries, raw | fruit | | | a | frozen berries, blackberries
+mango | Mangos, raw | fruit | | 200 | | mangoes
+pineapple | Pineapple, raw, all varieties | fruit | | | | pineapple chunks
+peach | Peaches, yellow, raw | fruit | | 150 | | peaches
+pear | Pears, raw | fruit | | 178 | | pears
+grapes | Grapes, red or green (European type, such as Thompson seedless), raw | fruit | | 5 | |
+pomegranate seeds | Pomegranates, raw | fruit | | | | pomegranate
+dates | Dates, medjool | fruit | | 24 | | medjool dates
+raisins | Raisins, golden, seedless | fruit | | | | sultanas
+dried cranberries | Cranberries, dried, sweetened | fruit | | | |
+almonds | Nuts, almonds | nut_seed | nuts | | | flaked almonds, sliced almonds
+walnuts | Nuts, walnuts, english | nut_seed | nuts | | |
+pecans | Nuts, pecans | nut_seed | nuts | | |
+hazelnuts | Nuts, hazelnuts or filberts | nut_seed | nuts | | |
+cashews | Nuts, cashew nuts, raw | nut_seed | nuts | | | cashew nuts
+pistachios | Nuts, pistachio nuts, raw | nut_seed | nuts | | |
+pine nuts | Nuts, pine nuts, dried | nut_seed | nuts | | | pine kernels
+peanuts | Peanuts, all types, raw | nut_seed | peanuts | | | roasted peanuts, salted peanuts
+peanut butter | Peanut butter, smooth style, without salt | nut_seed | peanuts | | | smooth peanut butter, creamy peanut butter
+almond butter | Nuts, almond butter, plain, without salt added | nut_seed | nuts | | |
+tahini | Seeds, sesame butter, tahini, from roasted and toasted kernels (most common type) | nut_seed | sesame | | | sesame paste
+sesame seeds | Seeds, sesame seeds, whole, dried | nut_seed | sesame | | p | toasted sesame seeds
+sunflower seeds | Seeds, sunflower seed kernels, dried | nut_seed | | | |
+pumpkin seeds | Seeds, pumpkin and squash seed kernels, dried | nut_seed | | | |
+chia seeds | Seeds, chia seeds, dried | nut_seed | | | |
+flaxseed | Seeds, flaxseed | nut_seed | | | | ground flaxseed, linseed
+desiccated coconut | Nuts, coconut meat, dried (desiccated), not sweetened | nut_seed | | | d0.36 | shredded coconut, coconut flakes, unsweetened coconut
+coconut milk | Nuts, coconut milk, canned (liquid expressed from grated meat and water) | nut_seed | | | | canned coconut milk, full-fat coconut milk
+coconut cream | Nuts, coconut cream, raw (liquid expressed from grated meat) | nut_seed | | | |
+olive oil | Oil, olive, salad or cooking | fat | | | p | extra virgin olive oil, extra-virgin olive oil, light olive oil
+vegetable oil | Oil, canola | fat | | | p | oil, neutral oil, canola oil, rapeseed oil, sunflower oil, cooking oil, peanut oil, avocado oil, frying oil
+sesame oil | Oil, sesame, salad or cooking | fat | sesame | | p | toasted sesame oil
+coconut oil | Oil, coconut | fat | | | p |
+cooking spray | Oil, canola | fat | | | p | nonstick cooking spray, oil spray
+mayonnaise | Salad dressing, mayonnaise, regular | condiment | eggs, mustard | | | mayo
+dijon mustard | Mustard, prepared, yellow | condiment | mustard | | p | mustard, yellow mustard, english mustard
+wholegrain mustard | Mustard, prepared, yellow | condiment | mustard | | p | whole grain mustard
+ketchup | Catsup | condiment | | | | tomato ketchup
+soy sauce | Soy sauce made from soy and wheat (shoyu) | condiment | soy, gluten | | | light soy sauce, low-sodium soy sauce, low sodium soy sauce, shoyu
+dark soy sauce | Soy sauce made from soy and wheat (shoyu) | condiment | soy, gluten | | |
+tamari | Soy sauce made from soy (tamari) | condiment | soy | | |
+fish sauce | Sauce, fish, ready-to-serve | condiment | fish | | m |
+oyster sauce | Sauce, oyster, ready-to-serve | condiment | molluscs, gluten, soy | | m |
+hoisin sauce | Sauce, hoisin, ready-to-serve | condiment | soy, gluten, sesame | | |
+teriyaki sauce | Sauce, teriyaki, ready-to-serve | condiment | soy, gluten | | |
+worcestershire sauce | Sauce, worcestershire | condiment | fish, gluten | | m | worcester sauce
+hot sauce | Sauce, ready-to-serve, pepper or hot | condiment | | | | tabasco
+sriracha | Sauce, hot chile, sriracha | condiment | | | | sriracha sauce
+sweet chilli sauce | Sauce, sweet and sour, ready-to-serve | condiment | | | a | sweet chili sauce, thai sweet chili sauce
+bbq sauce | Sauce, barbecue | condiment | | | | barbecue sauce
+salsa | Sauce, salsa, ready-to-serve | condiment | | | | pico de gallo, enchilada sauce
+pesto | Sauce, pesto, ready-to-serve, refrigerated | condiment | milk, nuts | | | basil pesto, green pesto
+miso paste | Miso | condiment | soy | | | miso, white miso, red miso
+gochujang | Sauce, hot chile, sriracha | condiment | soy, gluten | | a | korean chili paste
+harissa | Sauce, hot chile, sriracha | condiment | | | a | harissa paste
+thai red curry paste | Sauce, hot chile, sriracha | condiment | shellfish | | m a | red curry paste, thai green curry paste, green curry paste, thai curry paste
+hummus | Hummus, commercial | condiment | sesame | | |
+white wine vinegar | Vinegar, distilled | condiment | sulphites | | p | vinegar, white vinegar
+red wine vinegar | Vinegar, red wine | condiment | sulphites | | p |
+apple cider vinegar | Vinegar, cider | condiment | | | p | cider vinegar
+balsamic vinegar | Vinegar, balsamic | condiment | sulphites | | p | balsamic glaze
+rice vinegar | Vinegar, distilled | condiment | | | p | rice wine vinegar, seasoned rice vinegar
+chicken stock | Soup, stock, chicken, home-prepared | liquid | celery | | m | chicken broth, low-sodium chicken broth
+beef stock | Soup, stock, beef, home-prepared | liquid | celery | | m | beef broth
+vegetable stock | Soup, vegetable broth, ready to serve | liquid | celery | | | vegetable broth, veggie broth, vegetarian broth
+stock cube | Soup, bouillon cubes and granules, low sodium, dry | liquid | celery | 10 | p | bouillon cube, stock cubes, chicken bouillon
+white wine | Alcoholic beverage, wine, table, white | liquid | sulphites | | | dry white wine
+red wine | Alcoholic beverage, wine, table, red | liquid | sulphites | | | dry red wine
+rice wine | Alcoholic beverage, rice (sake) | liquid | | | | shaoxing wine, mirin, sake, shaohsing wine, dry sherry
+beer | Alcoholic beverage, beer, regular, all | liquid | gluten | | |
+water | Beverages, water, tap, drinking | liquid | | | p | cold water, warm water, boiling water, pasta water, hot water, ice
+coffee | Beverages, coffee, brewed, prepared with tap water | liquid | | | | espresso, brewed coffee
+almond milk | Beverages, almond milk, unsweetened, shelf stable | liquid | nuts | | |
+soy milk | Soymilk (all flavors), unsweetened, with added calcium, vitamins A and D | liquid | soy | | |
+sugar | Sugars, granulated | sweet | | | p | caster sugar, granulated sugar, white sugar, superfine sugar
+brown sugar | Sugars, brown | sweet | | | p | light brown sugar, dark brown sugar, demerara sugar, muscovado sugar
+icing sugar | Sugars, powdered | sweet | | | | powdered sugar, confectioners' sugar, confectioners sugar
+honey | Honey | sweet | | | | runny honey
+maple syrup | Syrups, maple | sweet | | | |
+golden syrup | Syrups, corn, light | sweet | | | | corn syrup
+jam | Jams and preserves | sweet | | | | strawberry jam, raspberry jam
+dark chocolate | Chocolate, dark, 70-85% cacao solids | sweet | milk, soy | | | bittersweet chocolate, semisweet chocolate, chocolate chips, dark chocolate chips
+milk chocolate | Candies, milk chocolate | sweet | milk, soy | | |
+white chocolate | Candies, white chocolate | sweet | milk, soy | | | white chocolate chips
+cocoa powder | Cocoa, dry powder, unsweetened | sweet | | | | unsweetened cocoa powder, cacao powder
+vanilla extract | Vanilla extract | spice | | | p | vanilla, vanilla essence
+vanilla ice cream | Ice creams, vanilla | dairy | milk | | | ice cream
+whey protein | Beverages, Protein powder whey based | other | milk | | | protein powder, vanilla protein powder
+gelatine | Gelatins, dry powder, unsweetened | other | | 2 | m | gelatin, gelatine leaves
+yeast | Leavening agents, yeast, baker's, active dry | other | | 7 | p | active dry yeast, instant yeast, dried yeast, fast-action yeast
+baking powder | Leavening agents, baking powder, double-acting, straight phosphate | other | | | p |
+bicarbonate of soda | Leavening agents, baking soda | other | | | p | baking soda
+salt | Salt, table | spice | | | p | sea salt, kosher salt, fine sea salt, table salt, flaky salt
+black pepper | Spices, pepper, black | spice | | | p | ground black pepper, pepper, freshly ground black pepper, freshly ground pepper, peppercorns, black peppercorns, white pepper
+paprika | Spices, paprika | spice | | | p | sweet paprika
+smoked paprika | Spices, paprika | spice | | | p |
+cayenne pepper | Spices, pepper, red or cayenne | spice | | | p | cayenne
+chilli flakes | Spices, pepper, red or cayenne | spice | | | p | red pepper flakes, crushed red pepper, chili flakes, crushed red pepper flakes, gochugaru
+chilli powder | Spices, chili powder | spice | | | p | chili powder, chipotle powder, ancho chili powder
+ground cumin | Spices, cumin seed | spice | | | p | cumin, cumin seeds
+ground coriander | Spices, coriander seed | spice | | | p | coriander seeds, coriander powder
+turmeric | Spices, turmeric, ground | spice | | | p | ground turmeric
+garam masala | Spices, curry powder | spice | mustard | | p a |
+curry powder | Spices, curry powder | spice | mustard | | p | madras curry powder
+ground cinnamon | Spices, cinnamon, ground | spice | | 3 | p | cinnamon, cinnamon stick
+ground nutmeg | Spices, nutmeg, ground | spice | | | p | nutmeg
+ground ginger | Spices, ginger, ground | spice | | | p |
+ground cardamom | Spices, cardamom | spice | | | p | cardamom, cardamom pods
+ground cloves | Spices, cloves, ground | spice | | | p | whole cloves
+star anise | Spices, anise seed | spice | | 2 | p |
+allspice | Spices, allspice, ground | spice | | | p | ground allspice
+fennel seeds | Spices, fennel seed | spice | | | p |
+mustard seeds | Spices, mustard seed, ground | spice | mustard | | p | mustard powder
+garlic powder | Spices, garlic powder | spice | | | p | granulated garlic
+onion powder | Spices, onion powder | spice | | | p |
+dried oregano | Spices, oregano, dried | spice | | | p | oregano
+dried basil | Spices, basil, dried | spice | | | p |
+dried thyme | Spices, thyme, dried | spice | | | p |
+dried rosemary | Spices, rosemary, dried | spice | | | p |
+italian seasoning | Spices, oregano, dried | spice | | | p | italian herbs, dried mixed herbs, mixed herbs, herbes de provence
+bay leaf | Spices, bay leaf | spice | | 0.6 | p | bay leaves
+saffron | Spices, saffron | spice | | | p | saffron threads
+taco seasoning | Spices, chili powder | spice | | | p | fajita seasoning, cajun seasoning
+basil | Basil, fresh | spice | | 0.5 | | fresh basil, basil leaves, fresh basil leaves, thai basil
+parsley | Parsley, fresh | spice | | | d0.25 | fresh parsley, flat-leaf parsley, italian parsley, chopped parsley
+coriander | Coriander (cilantro) leaves, raw | spice | | | d0.07 | cilantro, fresh coriander, fresh cilantro, coriander leaves
+mint | Peppermint, fresh | spice | | | d0.11 | fresh mint, mint leaves
+dill | Dill weed, fresh | spice | | | d0.04 | fresh dill
+chives | Chives, raw | spice | | | d0.2 | fresh chives
+thyme | Thyme, fresh | spice | | 0.8 | d0.16 | fresh thyme, thyme sprigs, sprigs thyme, thyme leaves
+rosemary | Rosemary, fresh | spice | | 1.5 | d0.11 | fresh rosemary, rosemary sprigs, sprigs rosemary
+sage | Spices, sage, ground | spice | | 0.6 | d0.14 a | fresh sage, sage leaves
+lemongrass | Lemon grass (citronella), raw | spice | | 20 | | lemon grass, lemongrass stalk

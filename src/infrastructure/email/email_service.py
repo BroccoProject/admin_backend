@@ -36,7 +36,7 @@ async def send_email(to: str, subject: str, body: str) -> None:
 
 def build_approval_request_email(requester_email: str, message: str | None, approve_url: str) -> tuple[str, str]:
     subject = "New Admin Panel Access Request"
-    body = f"A new access request has been submitted for the admin panel.\n\n"
+    body = "A new access request has been submitted for the admin panel.\n\n"
     body += f"Requester: {requester_email}\n"
     if message:
         body += f"Message: {message}\n"

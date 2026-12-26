@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import Text, Integer, Date, TIMESTAMP, text, REAL, ForeignKey
+from sqlalchemy import Text, Integer, Date, TIMESTAMP, text, REAL
 from sqlalchemy.orm import Mapped, mapped_column
 
 from infrastructure.database.connection import Base

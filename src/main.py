@@ -1,11 +1,17 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from api.routers.categories import router as categories_router
 from api.routers.recipes import router as recipes_router
-from api.routers.parser import router as parser_router
+from api.routers.reference import router as reference_router
+from api.routers.settings import router as settings_router
 from api.routers.auth import router as auth_router
 from api.routers.access_requests import router as access_requests_router
+from domain.exceptions import InvalidInputError
+from infrastructure.storage import FOLDER
+from pydantic import ValidationError
 
 app = FastAPI(title="Brokulak Admin Panel API", version="0.1.0")
 
@@ -21,11 +27,27 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.exception_handler(InvalidInputError)
+async def invalid_input(_: Request, error: InvalidInputError) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"detail": str(error)})
+
+
+@app.exception_handler(ValidationError)
+async def invalid_values(_: Request, error: ValidationError) -> JSONResponse:
+    first = error.errors()[0]
+    field = " ".join(str(part) for part in first["loc"]).replace("_", " ")
+    return JSONResponse(status_code=422, content={"detail": f"{field}: {first['msg']}"})
+
+
 app.include_router(categories_router, prefix="/api/v1")
 app.include_router(recipes_router, prefix="/api/v1")
-app.include_router(parser_router, prefix="/api/v1")
+app.include_router(reference_router, prefix="/api/v1")
+app.include_router(settings_router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(access_requests_router, prefix="/api/v1")
+
+FOLDER.mkdir(parents=True, exist_ok=True)
+app.mount("/media", StaticFiles(directory=FOLDER), name="media")
 
 
 if __name__ == "__main__":

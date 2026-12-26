@@ -1,16 +1,13 @@
 from fastapi import APIRouter, Response, Depends, HTTPException
 from fastapi.responses import RedirectResponse
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import settings
-from api.dependencies.db import get_admin_db
 from api.dependencies.auth import get_current_admin_user
 from api.dependencies.admin import get_admin_service
 from services.admin.admin_service import AdminService
 from infrastructure.auth.google_oauth import get_google_auth_url, exchange_code_for_token, get_google_user_info
 import infrastructure.auth.github_oauth as github_oauth
 from infrastructure.auth.jwt_handler import create_jwt
-from infrastructure.database.repositories.admin_repository import SQLAdminRepository
 from domain.auth.models import AdminUser
 from pydantic import BaseModel
 
@@ -52,7 +49,7 @@ async def google_oauth_callback(code: str, service: AdminService = Depends(get_a
         httponly=True,
         secure=settings.is_production,
         samesite="none" if settings.is_production else "lax",
-        max_age=3600,
+        max_age=settings.JWT_EXPIRE_MINUTES * 60,
     )
     return response
 
@@ -88,7 +85,7 @@ async def github_oauth_callback(code: str, service: AdminService = Depends(get_a
         httponly=True,
         secure=settings.is_production,
         samesite="none" if settings.is_production else "lax",
-        max_age=3600,
+        max_age=settings.JWT_EXPIRE_MINUTES * 60,
     )
     return response
 
@@ -109,7 +106,7 @@ async def login_local(request: LoginRequest, service: AdminService = Depends(get
         httponly=True,
         secure=settings.is_production,
         samesite="none" if settings.is_production else "lax",
-        max_age=3600,
+        max_age=settings.JWT_EXPIRE_MINUTES * 60,
     )
     return response
 

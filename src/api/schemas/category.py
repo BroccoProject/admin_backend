@@ -17,6 +17,7 @@ class CategoryCreate(CategoryBase):
 
 
 class CategoryNodeCreate(BaseModel):
+    id: UUID | None = None
     recipe_id: UUID | None = None
     title: str
     x: int

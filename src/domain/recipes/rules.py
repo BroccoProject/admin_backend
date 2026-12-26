@@ -1,0 +1,129 @@
+"""Everything the panel calculates about a recipe. No AI and no database, only code."""
+from dataclasses import dataclass, field
+
+from domain.recipes.units import to_grams
+from domain.taxonomy import METHODS, OCCASIONS, OPTIONS
+
+HIGH_PROTEIN_GRAMS = 30
+HIGH_PROTEIN_SHARE = 0.20  # of the energy, so a huge fatty meal does not count
+FEW_INGREDIENTS = 6
+# These may be listed without an amount ("salt to taste").
+WITHOUT_AMOUNT = {"spice", "fat"}
+
+PROTEIN_NAMES = {
+    "poultry": [("turkey", "turkey"), ("", "chicken")],
+    "meat": [("lamb", "lamb"), ("beef", "beef"), ("steak", "beef"), ("", "pork")],
+    "pulse": [("tofu", "tofu"), ("tempeh", "tofu"), ("", "pulses")],
+    "fish": [("", "fish")], "seafood": [("", "seafood")], "egg": [("", "eggs")], "dairy": [("", "dairy")], "nut_seed": [("", "nuts")],
+}
+
+
+@dataclass
+class Food:
+    """One line of the ingredient list, together with what is known about the ingredient."""
+    name: str
+    amount: float | None = None
+    unit: str | None = None
+    kcal: float | None = None
+    protein_g: float | None = None
+    carbs_g: float | None = None
+    fat_g: float | None = None
+    grams_per_piece: float | None = None
+    grams_per_ml: float | None = None
+    food_group: str | None = None
+    allergens: list[str] = field(default_factory=list)
+    contains_meat: bool = False
+    is_pantry: bool = False
+    confirmed: bool = False
+
+    @property
+    def grams(self) -> float | None:
+        if self.amount is None:
+            return 0 if self.is_pantry or self.food_group in WITHOUT_AMOUNT else None
+        return to_grams(float(self.amount), self.unit, self.grams_per_piece, self.grams_per_ml)
+
+    @property
+    def has_values(self) -> bool:
+        return None not in (self.kcal, self.protein_g, self.carbs_g, self.fat_g)
+
+
+@dataclass
+class Calculated:
+    kcal: int | None
+    protein_g: int | None
+    carbs_g: int | None
+    fat_g: int | None
+    options: list[str]
+    allergens: list[str]
+    main_protein: str
+    problems: list[str]
+
+
+def main_protein(foods: list[Food]) -> str:
+    """The kind of food that brings the most protein."""
+    totals: dict[str, float] = {}
+    for food in foods:
+        for word, kind in PROTEIN_NAMES.get(food.food_group or "", []):
+            if word in food.name.lower():
+                totals[kind] = totals.get(kind, 0) + (food.grams or 0) * float(food.protein_g or 0)
+                break
+    return max(totals, key=lambda kind: totals[kind]) if totals and max(totals.values()) else "other"
+
+
+def calculate(foods: list[Food], servings: int | None, minutes: int | None, methods: list[str], occasions: list[str]) -> Calculated:
+    problems = []
+    for food in foods:
+        if food.grams is None:
+            what = "has no amount" if food.amount is None else f"has no weight for {food.unit or 'piece'}"
+            problems.append(f"{food.name} {what}")
+        elif not food.has_values:
+            problems.append(f"{food.name} has no nutrition values")
+    if not foods:
+        problems.append("There are no ingredients")
+    if not servings:
+        problems.append("The number of portions is missing")
+
+    values: dict[str, int | None] = dict.fromkeys(("kcal", "protein_g", "carbs_g", "fat_g"))
+    if not problems:
+        for key in values:
+            values[key] = round(sum(food.grams * float(getattr(food, key)) / 100 for food in foods) / servings)
+
+    protein, kcal = values["protein_g"], values["kcal"]
+    fits = {
+        "under_20": bool(minutes) and minutes <= 20,
+        "under_30": bool(minutes) and minutes <= 30,
+        "few_ingredients": 0 < sum(not food.is_pantry for food in foods) <= FEW_INGREDIENTS,
+        "high_protein": bool(kcal) and protein >= HIGH_PROTEIN_GRAMS and protein * 4 >= kcal * HIGH_PROTEIN_SHARE,
+        "meat_free": bool(foods) and not any(food.contains_meat for food in foods),
+        **{key: key in methods for key in METHODS},
+        **{key: key in occasions for key in OCCASIONS},
+    }
+    return Calculated(
+        **values, options=[key for key in OPTIONS if fits[key]],
+        allergens=sorted({a for food in foods for a in food.allergens}), main_protein=main_protein(foods), problems=problems,
+    )
+
+
+def publish_checks(recipe, foods: list[Food], problems: list[str], used: set[str]) -> list[dict]:
+    """What has to be right before people see the recipe. "used" holds the names of ingredients that a step mentions."""
+    unconfirmed = [f.name for f in foods if not f.confirmed]
+    unused = [f.name for f in foods if f.name not in used]
+    own_photo = (recipe.image_url or "").startswith("/media/") and not recipe.image_source_url
+    empty_steps = [str(i) for i, s in enumerate(recipe.steps, 1) if not (s.title and s.instruction)]
+    missing = [name for name, value in (
+        ("name", recipe.title), ("description", recipe.description), ("time", recipe.duration_minutes), ("portions", recipe.servings),
+        ("difficulty", recipe.difficulty_level), ("kind of meal", recipe.meal_type), ("a skill", recipe.skills),
+    ) if not value]
+    checks = [
+        ("details", "All details are filled in", f"Missing: {', '.join(missing)}" if missing else ""),
+        ("steps", "At least 2 steps, each with a title and text",
+         f"Step {', '.join(empty_steps)} is not finished" if empty_steps else "" if len(recipe.steps) > 1 else "There are too few steps"),
+        ("nutrition", "Nutrition can be calculated", "; ".join(problems)),
+        ("confirmed", "All ingredients are confirmed", f"Not confirmed: {', '.join(unconfirmed)}" if unconfirmed else ""),
+        ("used", "Every ingredient is used in a step", f"Not used: {', '.join(unused)}" if unused else ""),
+        ("photo", "There is a photo with its source",
+         "No photo" if not recipe.image_url else "" if own_photo or (recipe.image_credit and recipe.image_license) else
+         "The photo needs a credit and a licence"),
+        ("base", "The base recipe is known", "" if recipe.source_url or recipe.origin == "own" else "No link to the base recipe"),
+    ]
+    return [{"key": key, "text": text, "ok": not problem, "problem": problem} for key, text, problem in checks]

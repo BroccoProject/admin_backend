@@ -5,18 +5,16 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent.parent / "src"))
 
+from infrastructure.auth.passwords import hash_password
 from infrastructure.database.connection_admin import AsyncAdminSessionLocal
 from infrastructure.database.models.admin_auth.admin_profile import AdminProfile
 
 from sqlalchemy import select
-from passlib.context import CryptContext
-
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 async def create_admin(email: str, password: str | None):
     print("Checking database for existing profile...")
     
-    password_hash = pwd_context.hash(password) if password else None
+    password_hash = hash_password(password) if password else None
     
     async with AsyncAdminSessionLocal() as db:
         result = await db.execute(
