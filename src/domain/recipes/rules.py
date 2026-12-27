@@ -169,6 +169,7 @@ def publish_checks(recipe, foods: list[Food], problems: list[str], used: set[str
     missing = [name for name, value in (
         ("name", recipe.title), ("description", recipe.description), ("time", recipe.duration_minutes), ("portions", recipe.servings),
         ("difficulty", recipe.difficulty_level), ("kind of meal", recipe.meal_type),
+        ("cuisine", recipe.cuisine), ("kind of dish", recipe.dish_type),
     ) if not value]
     checks = [
         ("details", "All details are filled in", f"Missing: {', '.join(missing)}" if missing else ""),

@@ -9,7 +9,7 @@ from domain.exceptions import InvalidInputError
 from infrastructure.database.models import RecipeStep, Technique, VideoLink
 from services.ingredients.foods import DATA
 
-FIELDS = ("name", "skill", "how_to", "done_when", "common_mistake", "image_url", "words")
+FIELDS = ("name", "skill", "difficulty", "how_to", "done_when", "common_mistake", "image_url", "words")
 VIDEO_FIELDS = ("youtube_id", "title", "channel", "thumbnail_url", "start_seconds", "note")
 
 

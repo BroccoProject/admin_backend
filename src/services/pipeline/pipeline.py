@@ -3,6 +3,7 @@ import asyncio
 import math
 import re
 from collections import Counter
+from functools import lru_cache
 from uuid import UUID
 
 from sqlalchemy import select, tuple_
@@ -12,10 +13,12 @@ from domain.exceptions import InvalidInputError
 from domain.recipes.amounts import CONTAINERS, NUMBER, neat, piece_weight, plain, read_amount
 from domain.recipes.british import british
 from domain.recipes.card_amounts import Food as Measured, add, fit, named, share_out
+from domain.recipes.difficulty import difficulty
 from domain.recipes.matching import RAW, Names, alike, dish_words, is_cooked, same_name, tokens, without_amount
 from domain.recipes.models import LONGEST_TIMER, MOST_MINUTES, MOST_PORTIONS, RecipeInput
 from domain.recipes.rules import ON_THE_SIDE, USUAL_KCAL, Calculated, Food, calculate, family
 from domain.recipes.safety import MEANWHILE, add_cue, cooking_cards, hides_raw, inside, mentions, raise_low, rule_for, stays_raw
+from domain.recipes.skills import main_first
 from domain.recipes.units import ML
 from infrastructure.ai.base import AIBadAnswer, AILimitReached, AIUnavailable
 from infrastructure.ai.service import TextAI
@@ -25,7 +28,7 @@ from services.ingredients.ingredient_service import IngredientService
 from services.pipeline import forms
 from services.pipeline.catalogue import SITES_NEEDED, listed_pages
 from services.pipeline.checks import (
-    OPTIONAL, OTHER_WAY, SERVING, card_problems, clean_facts, fact_problems, fill_in, is_heading, other_nutrition, problem, real_differences, sentences, slots_of, tidy_quotes,
+    OPTIONAL, OTHER_WAY, SERVING, card_problems, clean_facts, fact_problems, fill_in, hands_on, is_heading, other_nutrition, problem, real_differences, sentences, slots_of, tidy_quotes,
     with_timers,
 )
 from services.pipeline.pages import PageError, PageReader, one_way, page_text, site_of, with_headings
@@ -57,6 +60,9 @@ LOAF = {"baguette": 250, "ciabatta": 300, "loaf": 450, "loaves": 450}  # Grams o
 CANNED = re.compile(rf"\b(?:{CONTAINERS}|canned|tinned|drained|juice|liquid)\b", re.I)
 CHANGES_WHEN_COOKED = ("grain", "pulse", "meat", "poultry", "fish", "seafood")
 HEAT = re.compile(r"\b(heat|boil|bake|fry|fried|oven|simmer|toast|grill|roast|microwave|cook|stove|sauté|saute|melt)", re.I)
+# What rests in a kitchen besides meat. "Rest meat" does not explain these.
+NO_MEAT = r"(?:rice|lasagnes?|frittata|cake|bread|pancakes?|dumplings?|pasta)"
+RESTS_TOO = re.compile(rf"\b(?:dough|batter|pastry)\b|\brest (?:the )?{NO_MEAT}\b|\b{NO_MEAT} (?:to )?rest\b")
 PREHEAT = re.compile(r"\brinse\b|\bpre-?heat\w*\b|\bheat (?:up )?the (?:air ?-?fryer|oven|grill)\b", re.I)
 REHEATED = re.compile(r"\b(?:heated|hot|warm|warmed)\b[^.]*\bthrough\b", re.I)  # Then it was cooked on an earlier card.
 DONE = re.compile(r"\b(cooked|done|pink|opaque|see-through|through|no longer red|flak\w*)\b", re.I)
@@ -176,12 +182,23 @@ def said_in_steps(steps: list[dict], food: Measured, others: list[str]) -> tuple
     return total
 
 
+@lru_cache(maxsize=2000)
+def said_as(words: str) -> re.Pattern:
+    """ "chop the onion" is also "chop the red onions" and "chop onions", and "sear" is "searing". But "fluff" is not "fluffy", and "rest" is not "restaurant"."""
+    parts = [re.escape(word) for word in plain(words).split()]
+    last = parts[-1] if parts else r"(?!)"
+    ending = rf"{last[:-1]}(?:e[sd]?|ing)" if last.endswith("e") else rf"{last}(?:s|es|ed|ing)?"
+    text = " ".join([*parts[:-1], ending]).replace("the ", r"(?:(?:the|your) (?:[\w-]+ )?)?")
+    return re.compile(rf"\b{text}(?!\w)")
+
+
 def technique_for(techniques: list[Technique], title: str, text: str, with_meat: bool) -> tuple[Technique | None, bool]:
     """The technique that a card itself names, and whether its title does. The page's step is often split into several cards, so it proves nothing."""
     for part in (title, text):
         words = re.sub(r"\bthe rest\b", " ", plain(part))
-        found = [(match.start(), n) for n, t in enumerate(techniques) if with_meat or not t.name.lower().endswith("meat")
-                 for w in t.words if (match := re.search(rf"\b{re.escape(w)}", words))]
+        meat = with_meat and not RESTS_TOO.search(words)
+        found = [(match.start(), n) for n, t in enumerate(techniques) if meat or not t.name.lower().endswith("meat")
+                 for w in t.words if (match := said_as(w).search(words))]
         if found:
             return techniques[min(found)[1]], part is title
     return None, False
@@ -831,7 +848,7 @@ class Pipeline:
             return line + (f" (the line '{fact['quote']}')" if waits or twice[fact["name"].lower()] > 1 else "") + (f"\n   Placeholders: {waits}" if waits else "")
 
         prompt = "\n".join([
-            f"Dish: {item.name}", "", "Ingredients:",
+            f"Dish: {item.name}", *([f"The page calls the cuisine: {cuisine}"] if (cuisine := item.results["base"]["page"].get("cuisine")) else []), "", "Ingredients:",
             *with_headings([(i.get("group", ""), ingredient(n, i)) for n, i in enumerate(facts["ingredients"], 1)]),
             *([f"Optional extras without a number: {', '.join(extras)}"] if extras else []),
             "", "Steps of the source:", *(fact_line(n, step) for n, step in enumerate(facts["steps"], 1))])
@@ -1075,12 +1092,14 @@ class Pipeline:
             fits = {"one_pan": True, "air_fryer": bool(re.search(r"air[ -]?fr", source)), "no_cook": not is_heated(facts)}
             # AI's estimate stays as it is, because a person is asked about exactly this number.
             minutes = facts["minutes"] if "minutes" in results["match"].get("details", {}) else with_timers(facts["minutes"], cards)
-            hard = (len(lines) > 12) + (sum(not is_heading(s["quote"]) for s in facts["steps"]) > 7) + ((minutes or 0) > 60) + ((minutes or 0) > 150)
+            named = {UUID(c["technique_id"]) for c in cards if c["technique_id"]}
+            techniques = dict((await db.execute(select(Technique.name, Technique.difficulty).where(Technique.id.in_(named)))).all())
+            hard = difficulty(len(lines), sum(not is_heading(s["quote"]) for s in facts["steps"]), hands_on(minutes, cards), techniques)
             title = british(draft["dish"] if (item.link and not item.pasted_text) and same_name(draft["dish"], page["title"]) else item.name, name=True)
             data = RecipeInput.model_validate({
                 "title": title[:1].upper() + title[1:120], "description": british(draft["description"]), "meal_type": draft["meal_type"],
-                "difficulty_level": ("Beginner", "Beginner", "Intermediate", "Master Chef", "Master Chef")[hard],
-                "duration_minutes": minutes, "servings": facts["servings"], "skills": draft["skills"][:3],
+                "cuisine": draft.get("cuisine"), "dish_type": draft.get("dish_type"), "difficulty_level": hard,
+                "duration_minutes": minutes, "servings": facts["servings"], "skills": main_first(draft["skills"]),
                 "methods": [m for m in draft["methods"] if fits[m]], "occasions": draft["occasions"], "source_url": page["url"],
                 "ingredients": [{**{k: line[k] for k in ("ingredient_id", "amount", "unit", "prep_note")}} for line in lines],
                 "steps": steps, "videos": videos, **(results["photos"]["chosen"] or {}),

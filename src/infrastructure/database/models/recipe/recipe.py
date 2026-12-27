@@ -26,8 +26,9 @@ class Recipe(Base):
     duration_minutes: Mapped[int | None] = mapped_column(Integer)
     youtube_url: Mapped[str | None] = mapped_column(Text)
     tags: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
-    category: Mapped[str | None] = mapped_column(Text)
-    area: Mapped[str | None] = mapped_column(Text)
+    # The first app had these two columns already, under other names.
+    dish_type: Mapped[str | None] = mapped_column("category", Text)
+    cuisine: Mapped[str | None] = mapped_column("area", Text)
     source_url: Mapped[str | None] = mapped_column(Text)
 
     status: Mapped[str] = mapped_column(Text, server_default="draft", default="draft", nullable=False)

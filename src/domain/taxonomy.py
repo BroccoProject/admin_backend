@@ -38,6 +38,22 @@ SKILLS = {
 
 MEAL_TYPES = {"breakfast": "Breakfast", "main": "Main dish", "side": "Side dish", "snack": "Snack", "dessert": "Dessert"}
 
+CUISINES = {
+    "italian": "Italian", "greek": "Greek", "spanish": "Spanish", "french": "French", "british": "British",
+    "eastern_european": "Polish and Eastern European", "american": "American", "mexican": "Mexican and Tex-Mex",
+    "middle_eastern": "Middle Eastern and North African", "indian": "Indian", "chinese": "Chinese", "japanese": "Japanese",
+    "korean": "Korean", "southeast_asian": "Thai and Southeast Asian", "other_cuisine": "Another cuisine", "no_cuisine": "No clear cuisine",
+}
+
+# What it is on the plate. A dish has one, and the first one that fits counts.
+DISH_TYPES = {
+    "pasta": "Pasta", "noodles": "Noodles", "dumplings": "Dumplings", "curry": "Curry", "soup": "Soup", "stew": "Stew or chilli", "salad": "Salad",
+    "pizza": "Pizza or flatbread", "wrap": "Tacos and wraps", "sandwich": "Sandwich, burger or toast", "stir_fry": "Stir-fry",
+    "rice_dish": "Rice or grain dish", "egg_dish": "Egg dish", "bake": "Casserole or traybake", "with_sides": "Meat or fish as the main thing",
+    "vegetable_dish": "Vegetable dish", "pancakes": "Pancakes and waffles", "oats": "Oats and breakfast bowls", "cake": "Cake, muffins or bread",
+    "cookies": "Cookies and bars", "cold_dessert": "Cream, ice cream or pudding", "other_dish": "Something else",
+}
+
 MAIN_PROTEINS = {
     "chicken": "Chicken", "turkey": "Turkey", "beef": "Beef", "pork": "Pork", "lamb": "Lamb", "fish": "Fish",
     "seafood": "Seafood", "eggs": "Eggs", "dairy": "Dairy", "tofu": "Tofu", "pulses": "Beans and lentils",
@@ -72,6 +88,8 @@ def as_response() -> dict:
         "occasions": pairs(OCCASIONS),
         "skills": pairs(SKILLS),
         "meal_types": pairs(MEAL_TYPES),
+        "cuisines": pairs(CUISINES),
+        "dish_types": pairs(DISH_TYPES),
         "main_proteins": pairs(MAIN_PROTEINS),
         "allergens": pairs(ALLERGENS),
         "food_groups": pairs(FOOD_GROUPS),

@@ -1,9 +1,9 @@
 """Which skills a dish trains. AI names them, and code fills the gap, so no recipe ever waits for a skill."""
 import re
 
-from domain.taxonomy import SKILLS
-
 MOST = 3
+# Almost every dish has these, so they say little about it.
+IN_EVERY_DISH = ("knife_work", "seasoning")
 # The clearest signs first. A name such as "Lentil soup" counts before the words in the steps.
 SIGNS = {key: re.compile(rf"\b(?:{words})", re.I) for key, words in {
     "stir_frying": r"stir[- ]?fr|wok\b|fried rice",
@@ -19,8 +19,13 @@ SIGNS = {key: re.compile(rf"\b(?:{words})", re.I) for key, words in {
 }.items()}
 
 
+def main_first(skills: list[str]) -> list[str]:
+    """AI names the most important skill first. Chopping and seasoning only stay there when the dish trains nothing else."""
+    return sorted(dict.fromkeys(skills), key=lambda key: key in IN_EVERY_DISH)[:MOST]
+
+
 def skills_of(chosen: list[str], title: str, meal_type: str | None, methods: list[str], steps: str) -> list[str]:
-    """The chosen skills, or up to two that the recipe shows. Air fryer dishes always train the skill that is named after it."""
+    """The chosen skills, or up to two that the recipe shows. The first one is the main skill. Air fryer dishes always train the skill that is named after it."""
     skills = list(chosen)
     if "air_fryer" in methods and "roasting" not in skills:
         skills.insert(0, "roasting")
@@ -29,4 +34,4 @@ def skills_of(chosen: list[str], title: str, meal_type: str | None, methods: lis
     if not skills:
         found = [key for text in (title, steps) for key, sign in SIGNS.items() if sign.search(text)]
         skills = list(dict.fromkeys(found))[:2] or ["seasoning"]
-    return [key for key in SKILLS if key in skills[:MOST]]
+    return skills[:MOST]

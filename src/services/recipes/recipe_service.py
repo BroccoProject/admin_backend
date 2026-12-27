@@ -9,7 +9,7 @@ from domain.recipes.card_amounts import fit
 from domain.recipes.models import RecipeInput
 from domain.recipes.rules import USUAL_KCAL, Calculated, publish_checks
 from domain.recipes.skills import skills_of
-from domain.taxonomy import OPTIONS
+from domain.taxonomy import CUISINES, DISH_TYPES, OPTIONS
 from infrastructure.database.models import Category, ImportItem, Ingredient, Recipe, RecipeVersion, RoadmapNode, StepPhoto
 from infrastructure.database.repositories.recipe_repository import LINES, RecipeRepository
 from services.recipes.recalculate import foods_of, recalculate
@@ -23,8 +23,10 @@ def as_input(recipe: Recipe) -> RecipeInput:
         return [{field: getattr(row, field) for field in fields} for row in rows]
 
     place = {line.ingredient_id: line.sort_order for line in recipe.ingredients}  # On a step they have the same order as on the list.
+    # Recipes of the first app have other words in these two columns.
+    labels = {field: value if (value := getattr(recipe, field)) in allowed else None for field, allowed in (("cuisine", CUISINES), ("dish_type", DISH_TYPES))}
     return RecipeInput(
-        **{field: getattr(recipe, field) for field in RecipeInput.model_fields.keys() - LINES},
+        **{field: getattr(recipe, field) for field in RecipeInput.model_fields.keys() - LINES - labels.keys()}, **labels,
         ingredients=lines(sorted(recipe.ingredients, key=lambda i: i.sort_order), "ingredient_id", "amount", "unit", "prep_note"),
         steps=[{**lines([step], "id", "instruction", "done_when", "duration_seconds", "technique_id", "image_url", "image_is_ai")[0],
                 "title": step.title or "", "ingredients": lines(sorted(step.ingredients, key=lambda i: place.get(i.ingredient_id, len(place))), "ingredient_id", "amount", "unit")}

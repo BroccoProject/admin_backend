@@ -5,7 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 from domain.recipes.units import UNITS
-from domain.taxonomy import DIFFICULTIES, MEAL_TYPES, METHODS, OCCASIONS, SKILLS
+from domain.taxonomy import CUISINES, DIFFICULTIES, DISH_TYPES, MEAL_TYPES, METHODS, OCCASIONS, SKILLS
 
 LONGEST_TIMER = 172_800  # Two days, in seconds.
 MOST_MINUTES = 7 * 24 * 60
@@ -60,9 +60,11 @@ class RecipeInput(BaseModel):
     duration_minutes: int | None = Field(None, ge=1, le=MOST_MINUTES)
     servings: int | None = Field(None, ge=1, le=MOST_PORTIONS)
     meal_type: str | None = None
+    cuisine: str | None = None
+    dish_type: str | None = None
     methods: list[str] = []
     occasions: list[str] = []
-    skills: list[str] = []
+    skills: list[str] = []  # The main skill first.
     image_url: str | None = None
     image_source_url: str | None = None
     image_credit: str | None = None
@@ -91,12 +93,23 @@ class RecipeInput(BaseModel):
     @field_validator("skills")
     @classmethod
     def check_skills(cls, value):
-        return known(value, SKILLS)
+        known(value, SKILLS)
+        return list(dict.fromkeys(value))
 
     @field_validator("meal_type")
     @classmethod
     def check_meal_type(cls, value):
         return known([value], MEAL_TYPES)[0] if value else None
+
+    @field_validator("cuisine")
+    @classmethod
+    def check_cuisine(cls, value):
+        return known([value], CUISINES)[0] if value else None
+
+    @field_validator("dish_type")
+    @classmethod
+    def check_dish_type(cls, value):
+        return known([value], DISH_TYPES)[0] if value else None
 
     @field_validator("difficulty_level")
     @classmethod

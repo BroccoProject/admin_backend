@@ -14,6 +14,7 @@ class Technique(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4, server_default=text("gen_random_uuid()"))
     name: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
     skill: Mapped[str] = mapped_column(Text, nullable=False)
+    difficulty: Mapped[str] = mapped_column(Text, server_default="Beginner", default="Beginner", nullable=False)
     how_to: Mapped[str] = mapped_column(Text, nullable=False)
     done_when: Mapped[str | None] = mapped_column(Text)
     common_mistake: Mapped[str | None] = mapped_column(Text)

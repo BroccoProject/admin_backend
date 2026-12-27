@@ -3,9 +3,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from domain.taxonomy import MEAL_TYPES, METHODS, OCCASIONS, SKILLS
+from domain.taxonomy import CUISINES, DISH_TYPES, MEAL_TYPES, METHODS, OCCASIONS, SKILLS
 
-VERSION = "3"
+VERSION = "4"
 
 
 class FoundPage(BaseModel):
@@ -197,6 +197,8 @@ class CardsDraft(BaseModel):
     dish: str
     description: str
     meal_type: Literal[tuple(MEAL_TYPES)]
+    cuisine: Literal[tuple(CUISINES)]
+    dish_type: Literal[tuple(DISH_TYPES)]
     skills: list[Literal[tuple(SKILLS)]] = Field(max_length=4)
     methods: list[Literal[tuple(METHODS)]]
     occasions: list[Literal[tuple(OCCASIONS)]]
@@ -221,7 +223,11 @@ Rules for every card:
 For the recipe:
 - dish: the plain name of the dish, without words like "best" or "easy".
 - description: one sentence about what it tastes like or when to make it. No health claims, no numbers.
-- skills: what a beginner practises, the most important first.
+- cuisine: where the dish comes from, also when a website from another country made it. "no_cuisine" if it belongs nowhere, such as banana bread or a protein bowl.
+  The page's own word for it is only a hint, because many sites write "American" everywhere. "other_cuisine" only if it has a clear home that is not on the list.
+- dish_type: what it is on the plate. If two fit, take the more exact one: chicken noodle soup is "soup", a pasta bake is "pasta", fried rice is "rice_dish",
+  and beef and broccoli from the wok is "stir_fry". "with_sides" is a piece of meat or fish, such as a steak, wings or salmon fillets. "other_dish" only if nothing fits.
+- skills: what a beginner practises, the most important first. "baking" is dough, cakes and desserts. A savoury dish from the oven is "roasting".
 - methods: "one_pan" only if everything is cooked in a single pan, pot or tray. "air_fryer" only if the source uses one. "no_cook" only if nothing is heated.
 - occasions: only the ones that clearly fit, often none."""
 

@@ -17,7 +17,7 @@ async def recipe(api, title: str = "Chicken pasta", **changes) -> dict:
     pasta = have.get("pasta") or await ingredient(api, "pasta", food_group="grain", allergens=["gluten"], kcal=360, protein_g=12, carbs_g=70)
     data = {
         "title": title, "description": "Pasta with chicken.", "difficulty_level": "Beginner", "duration_minutes": 25, "servings": 2,
-        "meal_type": "main", "skills": ["grains"], "methods": ["one_pan"], "occasions": ["comfort_food"], "source_url": "https://example.com/a",
+        "meal_type": "main", "cuisine": "italian", "dish_type": "pasta", "skills": ["grains"], "methods": ["one_pan"], "occasions": ["comfort_food"], "source_url": "https://example.com/a",
         "image_url": "https://example.com/a.jpg", "image_credit": "Ann", "image_license": "CC BY 4.0",
         "ingredients": [{"ingredient_id": chicken, "amount": 300, "unit": "g"}, {"ingredient_id": pasta, "amount": 200, "unit": "g"}],
         "steps": [{"title": "Boil", "instruction": "Boil the pasta.", "ingredients": [{"ingredient_id": pasta}]},

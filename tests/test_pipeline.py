@@ -81,7 +81,7 @@ def facts() -> dict:
 
 
 def cards() -> dict:
-    return {"dish": "Chicken rice bake", "description": "A warm dinner from the oven.", "meal_type": "main", "skills": ["roasting"], "methods": ["one_pan", "no_cook"],
+    return {"dish": "Chicken rice bake", "description": "A warm dinner from the oven.", "meal_type": "main", "cuisine": "no_cuisine", "dish_type": "bake", "skills": ["seasoning", "roasting"], "methods": ["one_pan", "no_cook"],
             "occasions": [], "cards": [
                 {"title": "Brown the chicken", "text": "Warm the oil. Brown the chicken for {t1}.", "done_when": "The chicken is golden.", "from_steps": [1], "ingredients": [1, 3]},
                 {"title": "Bake it", "text": "Stir in the rice and the rest of the oil. Bake the chicken at {c1} for {t2}.", "done_when": "It looks nice.", "from_steps": [2], "ingredients": [2, 4]},

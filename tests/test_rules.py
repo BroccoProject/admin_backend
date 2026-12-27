@@ -131,11 +131,11 @@ def test_a_lemon_to_serve_needs_no_amount():
 @pytest.mark.parametrize("chosen, title, meal, methods, steps, expected", [
     ([], "Affogato", "dessert", [], "Pour the hot espresso over the ice cream.", ["baking"]),
     ([], "Caesar salad", "main", ["no_cook"], "Put the lettuce, roasted chickpeas and parmesan into a bowl. Add the dressing.", ["seasoning"]),
-    ([], "Lentil soup", "main", [], "Chop the onion. Add chili powder and simmer.", ["knife_work", "soups"]),
+    ([], "Lentil soup", "main", [], "Chop the onion. Add chili powder and simmer.", ["soups", "knife_work"]),
     ([], "Cheese plate", "snack", [], "Put the cheese on a plate.", ["seasoning"]),
     # What AI or a person chose stays. Only the skill that is named after the air fryer is added.
     (["searing", "sauces"], "Lentil soup", "main", [], "Chop the onion.", ["searing", "sauces"]),
-    (["knife_work", "sauces", "seasoning"], "Chicken wings", "main", ["air_fryer"], "", ["knife_work", "roasting", "sauces"]),
+    (["knife_work", "sauces", "seasoning"], "Chicken wings", "main", ["air_fryer"], "", ["roasting", "knife_work", "sauces"]),
 ])
 def test_every_recipe_gets_a_skill(chosen, title, meal, methods, steps, expected):
     assert skills_of(chosen, title, meal, methods, steps) == expected
@@ -147,7 +147,7 @@ def failing(*steps, foods=(CHICKEN,), kcal=500, minutes=30, origin="own") -> dic
     rows = [SimpleNamespace(ingredient=SimpleNamespace(name=food.name)) for food in lines]
     made = [SimpleNamespace(step_number=n, title="Cook", instruction=text, done_when=done, duration_seconds=timer and timer * 60, ingredients=rows if n == 1 else [])
             for n, (text, done, timer) in enumerate([(*step, None, None)[:3] if isinstance(step, tuple) else (step, None, None) for step in steps], 1)]
-    recipe = SimpleNamespace(title="A dish", description="Good.", duration_minutes=minutes, servings=2, difficulty_level="Beginner", meal_type="main", skills=[], kcal=kcal,
+    recipe = SimpleNamespace(title="A dish", description="Good.", duration_minutes=minutes, servings=2, difficulty_level="Beginner", meal_type="main", cuisine="no_cuisine", dish_type="with_sides", skills=[], kcal=kcal,
                              steps=made[::-1], ingredients=[], image_url="/media/a.jpg", image_source_url=None, source_url=None, origin=origin)
     return {c["key"]: c["problem"] for c in publish_checks(recipe, lines, [], {food.name for food in lines}) if not c["ok"]}
 

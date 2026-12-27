@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from api.dependencies.auth import CanDeleteRecipes, CanReadRecipes, CanWriteRecipes
 from api.dependencies.services import get_ingredient_service, get_technique_service
 from domain.recipes.models import VideoLine
-from domain.taxonomy import ALLERGENS, FOOD_GROUPS, SKILLS
+from domain.taxonomy import ALLERGENS, DIFFICULTIES, FOOD_GROUPS, SKILLS
 from services.ingredients.foods import search_foods
 from services.ingredients.ingredient_service import IngredientService
 from services.recipes.technique_service import TechniqueService
@@ -41,6 +41,7 @@ class Ids(BaseModel):
 class TechniqueInput(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     skill: Literal[tuple(SKILLS)]
+    difficulty: Literal[tuple(DIFFICULTIES)] = "Beginner"
     how_to: str = Field(min_length=1)
     done_when: str | None = None
     common_mistake: str | None = None

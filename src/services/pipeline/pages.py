@@ -288,7 +288,7 @@ def extract(html: str, url: str) -> dict:
         "url": url, "site": site_of(url), "title": re.sub(r"\s+", " ", get("title") or "").strip(),
         "ingredients": [line for _, line in lines], "groups": [heading for heading, _ in lines], "steps": [s for s in steps if s],
         "servings": portions(get("yields")), "minutes": int(minutes) if minutes and 0 < minutes <= MOST_MINUTES else None,
-        "ratings": int(get("ratings_count") or 0), "category": str(get("category") or ""),
+        "ratings": int(get("ratings_count") or 0), "category": str(get("category") or ""), "cuisine": str(get("cuisine") or "")[:60],
         "protein": first_number((get("nutrients") or {}).get("proteinContent")), "kcal": first_number((get("nutrients") or {}).get("calories")),
         "videos": list(dict.fromkeys(YOUTUBE.findall(html.replace("\\/", "/"))))[:6],
     }

@@ -207,6 +207,8 @@ AT_MOST = re.compile(r"\b(?:up to|or(?: even)?(?: as long as| for)?|(?:minutes?|
 # "Serve it right away, or chill it for an hour" needs no waiting either.
 SOAKED = re.compile(r"\b(?:soak|marinat|rest(?:ed)?\b|press|chill|refrigerat|thaw)", re.I)
 ALONGSIDE = re.compile(r"\s*(?:while|meanwhile|in the meantime|at the same time)\b", re.I)
+LONG_WAIT = 15 * 60  # seconds
+BUSY = re.compile(r"\b(?:constantly|continuously|all the time|the whole time|keep (?:stirring|whisking)|knead)", re.I)
 PER_WEIGHT = r"\W{0,2}\s*(?:per|/|an?|(?:for )?(?:each|every)) ?(?:pound|lb|kg|kilo|450|500)"  # "12 minutes per pound" is no timer.
 NOT_NEEDED = re.compile(rf"\b(?:{WISH}|alternatively|ahead|in advance|keeps?|will last|stays? fresh|right away|immediately|at once|recommend|best flavou?rs?|or (?:cover|refrigerate|chill|freeze))\b", re.I)
 
@@ -231,6 +233,13 @@ def with_timers(minutes: int | None, cards: list[dict]) -> int | None:
         return minutes
     needed = sum(c["duration_seconds"] or 0 for c in cards if not ALONGSIDE.match(c["instruction"]) and not c.get("extra_time")) / 60
     return min(max(minutes, math.ceil(needed)), MOST_MINUTES)
+
+
+def hands_on(minutes: int | None, cards: list[dict]) -> float:
+    """The time without long waiting. A stew that simmers for three hours is no hard work."""
+    waits = sum(c["duration_seconds"] for c in cards if (c["duration_seconds"] or 0) >= LONG_WAIT and not c.get("extra_time")
+                and not ALONGSIDE.match(c["instruction"]) and not BUSY.search(f"{c['title']} {c['instruction']}")) / 60
+    return max((minutes or 0) - waits, 0)
 
 
 def other_nutrition(results: dict) -> tuple[tuple[float, float] | None, list[tuple[float, float]]]:
