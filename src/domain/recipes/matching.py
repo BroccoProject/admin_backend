@@ -4,18 +4,19 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from domain.recipes.amounts import CONTAINERS, NUMBER, UNIT, plain
+from domain.recipes.british import british
 
 # Words that do not change what an ingredient is. Anything else that is left over means: a different ingredient.
 DESCRIBING = set("""
 fresh freshly large small medium big thick thin whole ripe raw organic free range free-range good quality best boneless skinless bone-in
-skin-on skinned trimmed lean chopped diced minced sliced grated shredded crushed cubed peeled halved quartered torn picked washed rinsed
+skin-on skinned trimmed lean chopped diced minced sliced grated shredded julienned crushed cubed peeled halved quartered torn picked washed rinsed
 drained cooked uncooked cold warm hot room temperature softened melted finely roughly coarsely thinly very of the a an or and to taste for
 serving garnish optional about plus more extra divided pitted cracked crumbled shaved squeezed toasted unsweetened heaping scant heaped lightly loosely prepared
 beaten unbleached filtered cored seeded deseeded creamy smooth medium-sized ribbed old fashioned block link links filets filet at into cut pieces piece bite-sized bite sized chunks strips cubes rounds wedges
 fillets fillet florets leaves leaf sprigs sprig stalks stalk cloves clove heads head ears ear sticks stick slices slice bunch handful pinch
 your favorite favourite choice low sodium low-sodium reduced reduced-sodium unsalted salted fine sea kosher flaky table coarse ground
 virgin extra-virgin light pure plain regular all natural full fat full-fat store-bought homemade leftover day-old frozen thawed defrosted
-dried long grain long-grain mild packed heaped level each both sides if needed as desired preferably such like
+dried long grain long-grain mild packed heaped level each both sides if needed as desired preferably such like less
 """.split())
 # These do change it, so they are looked up first and never dropped.
 CHANGING = {"dried", "frozen", "ground", "light", "salted", "smoked"}
@@ -52,6 +53,7 @@ SPELLINGS = {"lasagna": "lasagne", "chili": "chilli", "chile": "chilli", "omelet
 
 
 def dish_words(name: str) -> set[str]:
+    name = british(name, name=True)  # "Ground beef tacos" are "Beef mince tacos".
     words = {SPELLINGS.get(w, w) for w in tokens(name) if w not in STOP and singular(w) not in {singular(s) for s in STOP}}
     return words or set(tokens(name))
 
@@ -67,6 +69,9 @@ def alike(a: set[str], b: set[str]) -> bool:
 def same_name(wanted: str, title: str) -> bool:
     """Does a page with this title have the wanted dish? What comes after "with" may differ, the ingredients are compared later."""
     words = dish_words(re.split(r"\s+with\s+", wanted, flags=re.I)[0])
+    first, named = tokens(wanted)[:1], tokens(title)
+    if any(a == "breakfast" and (b,) == first for a, b in zip(named, named[1:])):  # A breakfast burrito is another dish than a burrito.
+        return False
     return len(words & dish_words(title)) >= 0.6 * len(words) or "".join(tokens(wanted)) in "".join(tokens(title))
 
 
@@ -93,12 +98,16 @@ class Names:
         """The ingredient with this name, or None. "boneless chicken breast" is chicken breast, "chicken stock" is not chicken."""
         # "canola or vegetable oil": any of the choices is fine. What is in brackets only describes: "1 pepper (red, yellow or orange)".
         choices = re.split(r"\s+(?:and/)?or\s+|(?<=[a-z])/(?=[a-z])", re.sub(r"\(.*?(?:\)|$)", " ", plain(name)))
+        if re.search(r"\b(?:broth|stock)\b", choices[-1]) and "water" not in choices[0]:  # With vegetable stock more people can eat it.
+            choices.sort(key=lambda choice: "vegetable" not in choice)
         for part, following in zip(choices, [*choices[1:], ""]):
-            if (key := self._find(part)) is not None:
-                # "olive or vegetable oil" is olive oil and not olives. "rice or noodles" stays rice.
-                shared = tokens(following.split(",")[0])
-                longer = self._find(f"{part} {shared[-1]}") if len(shared) > 1 else None
-                return key if longer is None else longer
+            if following and all(map(self._can_be_dropped, tokens(part))):  # "Shaved or grated parmesan"
+                continue
+            # "olive or vegetable oil" is olive oil and not olives, and "vegetable or chicken broth" is vegetable broth. "rice or noodles" stays rice.
+            shared = tokens(following.split(",")[0])
+            longer = self._find(f"{part} {shared[-1]}") if len(shared) > 1 else None
+            if (key := longer if longer is not None else self._find(part)) is not None:
+                return key
         return None
 
     def _find(self, name: str) -> object | None:

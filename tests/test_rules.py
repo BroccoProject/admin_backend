@@ -7,7 +7,8 @@ from domain.exceptions import InvalidInputError
 from domain.recipes.rules import Food, calculate, publish_checks
 from domain.recipes.skills import skills_of
 from domain.recipes.units import to_grams, to_stored
-from domain.recipes.matching import Names, tokens, without_amount
+from domain.recipes.british import british
+from domain.recipes.matching import Names, dish_words, tokens, without_amount
 from services.ingredients.foods import all_foods, search_foods, starting_ingredients
 from services.recipes.videos import read_link
 
@@ -81,10 +82,24 @@ def test_starting_list_is_complete_and_has_no_double_names():
     ("Nonfat plain Greek yogurt", "fat-free greek yogurt"), ("250 g Boneless chicken thigh/breast", "chicken thigh"), ("1 tsp dry mustard", "mustard seeds"),
     ("1/2 cup dry black beans", "dried black beans"), ("1 cup semi-sweet chocolate chips", "semisweet chocolate"), ("2 cups whole wheat flour", "wholewheat flour"), ("1 whole chicken (3 to 4 pounds)", "whole chicken"), ("2 tbsp olive or vegetable oil", "olive oil"),
     ("juice of 1 lemon or lime", "lemon juice"), ("1 tbsp lemon or lime juice", "lemon juice"), ("rice or noodles", "white rice"), ("6 cups chicken or vegetable broth", "vegetable stock"),
-    ("1 cup Corn/potato flour", "cornflour"), ("4 potato buns", None), ("Salt and pepper", None),
+    ("1 cup Corn/potato flour", "cornflour"), ("4 potato buns", None), ("2 cups red enchilada sauce", "enchilada sauce"), ("1 tbsp white vinegar", "white vinegar"), ("1 tsp garlic salt", "garlic salt"), ("1 tsp cajun seasoning", "cajun seasoning"), ("Salt and pepper", None),
 ])
 def test_lines_of_real_recipes_find_the_right_ingredient(line, name):
     assert Names.build((i.name, i.name, i.aliases) for i in starting_ingredients()).find(without_amount(line)) == name
+
+
+@pytest.mark.parametrize("american, ours", [
+    ("Cook the shrimp in a skillet.", "Cook the prawns in a frying pan."), ("Shrimp salad", "Prawn salad"), ("Put each shrimp on a stick.", "Put each prawn on a stick."),
+    ("Line a baking sheet with a paper towel.", "Line a baking tray with kitchen paper."), ("Heat the grill (broiler).", "Heat the grill."), ("Put it under a broiler.", "Put it under an oven grill."),
+    ("Brown the ground beef.", "Brown the beef mince."), ("Add ground pepper and bell pepper.", "Add ground pepper and bell pepper."), ("Scallions and cilantro (coriander).", "Spring onions and coriander."),
+    ("Add the red pepper flakes, corn starch and broth.", "Add the chilli flakes, cornflour and stock."), ("Make the chili with green chilies.", "Make the chilli with green chillies.")])
+def test_cards_have_british_words(american, ours):
+    assert british(american) == ours and british(ours) == ours
+
+
+def test_the_name_of_a_dish_is_british_and_the_same_dish_stays_the_same():
+    assert british("Sheet pan shrimp", name=True) == "Sheet pan prawns" and british("Ground beef tacos", name=True) == "Beef mince tacos"
+    assert dish_words("Ground beef tacos") == dish_words("Beef mince tacos") and dish_words("Cilantro lime chicken") == dish_words("Coriander lime chicken")
 
 
 def test_food_search_prefers_raw_food():

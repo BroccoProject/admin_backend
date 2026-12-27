@@ -21,6 +21,30 @@ FIND = """You find recipe pages. Search the web once or twice. Return only links
 Each link leads to one single recipe with an ingredient list and steps, never to a list of recipes, a video, a forum or a shop."""
 
 
+class TranslatedLine(BaseModel):
+    number: int
+    text: str
+
+
+class Translation(BaseModel):
+    translated: list[TranslatedLine]
+
+
+TRANSLATE = """You translate a recipe into British English for a cooking app. Every line has a number in brackets. Return every line once, with its number and its translation.
+Only translate. Never add, leave out, explain, correct or convert anything. A line that is already in English stays as it is.
+- Line 1 is the name of the dish. Use the usual English name that most recipe websites have, without words like "grandma's" or "best",
+  for example "Potato pancakes" for "Placki ziemniaczane babci".
+- Digits stay the same digits, "1,5" becomes "1.5". Do not write a number where the line has none.
+  "pół szklanki" is "half a metric cup", "półtorej" is "one and a half", "godzinę" is "an hour", "kwadrans" is "a quarter of an hour".
+- Units stay the same size: "łyżka" is "tablespoon", "łyżeczka" is "teaspoon", "szklanka" is "metric cup", "dag" or "deko" is "dag", "szczypta" is "pinch",
+  "garść" is "handful", "pęczek" is "bunch", "ząbek" is "clove", "plaster" is "slice", "kostka masła" is "block butter", "opakowanie" is "packet".
+- An ingredient line starts with its amount: "Mąka pszenna - 2 szklanki" is "2 metric cups plain flour". Everything else in the line comes after the food.
+- "180 stopni" is "180 °C".
+- Headings stay headings and keep their colon. "Składniki" is "Ingredients". "Przygotowanie" and "Sposób przygotowania" are "Method".
+- If a food is on our list, use the name from the list. If it is not, use its plain English name, such as "curd cheese" for "twaróg".
+  Never use another food only because it is similar."""
+
+
 class Quoted(BaseModel):
     value: float | None
     quote: str | None

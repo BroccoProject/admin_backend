@@ -259,14 +259,17 @@ hot sauce | Sauce, ready-to-serve, pepper or hot | condiment | | | | tabasco, fr
 sriracha | Sauce, hot chile, sriracha | condiment | | | | sriracha sauce
 sweet chilli sauce | Sauce, sweet and sour, ready-to-serve | condiment | | | a | sweet chili sauce, thai sweet chili sauce, thai-style sweet chili sauce
 bbq sauce | Sauce, barbecue | condiment | | | | barbecue sauce
-salsa | Sauce, salsa, ready-to-serve | condiment | | | | pico de gallo, enchilada sauce, red enchilada sauce, green enchilada sauce, salsa verde, green salsa, red salsa, chunky salsa
+salsa | Sauce, salsa, ready-to-serve | condiment | | | | pico de gallo, salsa verde, green salsa, red salsa, chunky salsa
+enchilada sauce | Sauce, enchilada, red, mild, ready to serve | condiment | | | | red enchilada sauce, green enchilada sauce
 pesto | Sauce, pesto, ready-to-serve, refrigerated | condiment | milk, nuts | | | basil pesto, green pesto
 miso paste | Miso | condiment | soy | | | miso, white miso, red miso, white miso paste, red miso paste
 gochujang | Sauce, hot chile, sriracha | condiment | soy, gluten | | a | korean chili paste
 harissa | Sauce, hot chile, sriracha | condiment | | | a | harissa paste, rose harissa
 thai red curry paste | Sauce, hot chile, sriracha | condiment | shellfish, fish | | m a | red curry paste, thai green curry paste, green curry paste, thai curry paste
 hummus | Hummus, commercial | condiment | sesame | | |
-white wine vinegar | Vinegar, distilled | condiment | sulphites | | p | vinegar, white vinegar, distilled white vinegar, champagne vinegar, sherry vinegar, malt vinegar
+white wine vinegar | Vinegar, distilled | condiment | sulphites | | p | vinegar, champagne vinegar, sherry vinegar
+white vinegar | Vinegar, distilled | condiment | | | p | distilled white vinegar, distilled vinegar
+malt vinegar | Vinegar, distilled | condiment | gluten | | p |
 red wine vinegar | Vinegar, red wine | condiment | sulphites | | p |
 apple cider vinegar | Vinegar, cider | condiment | | | p | cider vinegar
 balsamic vinegar | Vinegar, balsamic | condiment | sulphites | | p | balsamic glaze, white balsamic vinegar, balsamic reduction, golden balsamic vinegar
@@ -277,7 +280,8 @@ vegetable stock | Soup, vegetable broth, ready to serve | liquid | celery | | | 
 stock cube | Soup, bouillon cubes and granules, low sodium, dry | liquid | celery | 10 | p | bouillon cube, stock cubes, chicken bouillon, bouillon powder, chicken bouillon powder, beef bouillon powder, vegetable stock powder, chicken stock cube, beef stock cube, vegetable stock cube, bouillon, chicken bouillon cubes, beef bouillon cubes, chicken stock powder, better than bouillon, better than bouillon chicken base, better than bouillon beef base
 white wine | Alcoholic beverage, wine, table, white | liquid | sulphites | | | dry white wine
 red wine | Alcoholic beverage, wine, table, red | liquid | sulphites | | | dry red wine
-rice wine | Alcoholic beverage, rice (sake) | liquid | | | | mirin, sake, cooking sake
+rice wine | Alcoholic beverage, rice (sake) | liquid | | | | sake, cooking sake
+mirin | Alcoholic beverage, rice (sake) | liquid | | | a | hon mirin, aji mirin
 beer | Alcoholic beverage, beer, regular, all | liquid | gluten | | |
 water | Beverages, water, tap, drinking | liquid | | | p | cold water, warm water, boiling water, pasta water, hot water, ice, ice water, ice cubes, lukewarm water, pasta cooking water, tap water, reserved pasta water, crushed ice
 coffee | Beverages, coffee, brewed, prepared with tap water | liquid | | | | espresso, brewed coffee
@@ -302,7 +306,8 @@ yeast | Leavening agents, yeast, baker's, active dry | other | | 7 | p | active 
 baking powder | Leavening agents, baking powder, double-acting, straight phosphate | other | | | p |
 bicarbonate of soda | Leavening agents, baking soda | other | | | p | baking soda
 salt | Salt, table | spice | | | p | sea salt, kosher salt, fine sea salt, table salt, flaky salt
-black pepper | Spices, pepper, black | spice | | | p | ground black pepper, pepper, freshly ground black pepper, freshly ground pepper, peppercorns, black peppercorns, white pepper, cracked pepper, ground pepper, white pepper powder, ground white pepper, coarse ground black pepper
+black pepper | Spices, pepper, black | spice | | | p | ground black pepper, pepper, freshly ground black pepper, freshly ground pepper, peppercorns, black peppercorns, cracked pepper, ground pepper, coarse ground black pepper
+white pepper | Spices, pepper, white | spice | | | p | white pepper powder, ground white pepper
 paprika | Spices, paprika | spice | | | p | sweet paprika, ground paprika, paprika powder, hungarian paprika
 smoked paprika | Spices, paprika | spice | | | p | smoked sweet paprika
 cayenne pepper | Spices, pepper, red or cayenne | spice | | | p | cayenne, cayenne powder, ground cayenne pepper, ground cayenne
@@ -331,7 +336,8 @@ dried rosemary | Spices, rosemary, dried | spice | | | p | crushed rosemary
 italian seasoning | Spices, oregano, dried | spice | | | p | italian herbs, dried mixed herbs, mixed herbs, herbes de provence, dried italian seasoning, dried italian herbs, dried herbs, italian herb seasoning, italian blend seasoning, italian blend herbs
 bay leaf | Spices, bay leaf | spice | | 0.6 | p | bay leaves, dried bay leaves
 saffron | Spices, saffron | spice | | | p | saffron threads
-taco seasoning | Spices, chili powder | spice | | | p | fajita seasoning, cajun seasoning, cajun spice, cajun spice mix, mexican spice blend, creole seasoning, mexican spice mix, taco seasoning mix
+taco seasoning | Spices, chili powder | spice | | | p | fajita seasoning, mexican spice blend, mexican spice mix, taco seasoning mix
+cajun seasoning | Spices, chili powder | spice | | | p a | cajun spice, cajun spice mix, creole seasoning
 basil | Basil, fresh | spice | | 0.5 | d0.1 | fresh basil, basil leaves, fresh basil leaves, thai basil
 parsley | Parsley, fresh | spice | | | d0.25 | fresh parsley, flat-leaf parsley, italian parsley, chopped parsley, curly parsley, parsley leaves
 coriander | Coriander (cilantro) leaves, raw | spice | | | d0.07 | cilantro, fresh coriander, fresh cilantro, coriander leaves, cilantro leaves, cilantro stems, cilantro sprigs
@@ -624,7 +630,9 @@ five spice powder | Spices, allspice, ground | spice | | | p a | chinese five sp
 sumac | Spices, paprika | spice | | | p a | ground sumac
 sichuan peppercorns | Spices, pepper, black | spice | | | p a | szechuan peppercorns, sichuan pepper
 old bay seasoning | Spices, poultry seasoning | spice | celery, mustard | | p a | old bay, seafood seasoning
-seasoned salt | Salt, table | spice | | | p a | seasoning salt, garlic salt, onion salt
+seasoned salt | Salt, table | spice | | | p a | seasoning salt
+garlic salt | Salt, table | spice | | | p a |
+onion salt | Salt, table | spice | | | p a |
 everything bagel seasoning | Seeds, sesame seeds, whole, dried | spice | sesame | | p a | everything but the bagel seasoning
 zaatar | Spices, thyme, dried | spice | sesame | | p a | za'atar
 cream of tartar | Leavening agents, cream of tartar | other | | | p |

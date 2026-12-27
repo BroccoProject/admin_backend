@@ -15,17 +15,24 @@ RANGE = rf"({NUMBER})(?:\s*(?:-|to|or)\s*({NUMBER}))?"
 UNIT = "|".join(sorted((re.escape(unit) for unit in CONVERSIONS if unit), key=len, reverse=True))
 WEIGHT = re.compile(rf"{RANGE}[\s-]*(g|grams?|kg|ml|l|lit(?:er|re)s?|oz|ounces?|lbs?|pounds?|fl oz|fluid ounces?)\b\.?")
 METRIC = {"g", "ml"}
-TWO_AMOUNTS = re.compile(rf"({NUMBER})\s*({UNIT})\b\.?\s*(?:plus|\+|and|&)\s*({NUMBER})\s*({UNIT})\b")
+TWO_AMOUNTS = re.compile(rf"({NUMBER})\s*({UNIT})\b\.?,?\s*(?:plus|\+|and|&)\s*({NUMBER})\s*({UNIT})\b")
+# "1/3 cup sugar, plus 1 tablespoon for the top". Not "1 egg (plus 1 tablespoon water)", because that is another food.
+PLUS = re.compile(rf"[(,]\s*(?:plus|\+|and)\s+{RANGE}\s*({UNIT})\b\.?(?=\s*(?:$|[(),;]|(?:for(?! serving)|divided|reserved|to(?! serve))\b))")
+# A bunch of herbs is light. A bunch of kale is not, so AI estimates it.
+HERBS = re.compile(r"\b(?:parsley|coriander|cilantro|basil|mint|dill|thyme|rosemary|sage|chives?|tarragon|oregano|herbs?|watercress|methi)\b")
 
 
 def plain(text: str) -> str:
     """Lower case, normal spaces and dashes, and fractions written as 1/2."""
     text = re.sub(r"[º˚∘]", "°", text)  # They only look like the sign for degrees.
+    text = re.sub(r"[“”″]", '"', text)
     text = re.sub(r"(\d)([¼-¾⅐-⅞])", r"\1 \2", text)
     text = unicodedata.normalize("NFKC", text).lower().replace("⁄", "/")
     text = re.sub(r"[‐-―−]", "-", text)
     text = re.sub(r"(\d),(\d{3})\b", r"\1\2", text)
     text = re.sub(r"(\d),(\d)", r"\1.\2", text)
+    text = re.sub(r"\b(\d+|one|two|three|four|five|six) and (?:a|one) half\b", lambda m: f"{WORDS.get(m[1], m[1])} 1/2", text)
+    text = re.sub(r"\b(?:(three) |(?:a|one) )?quarters? of an hour\b", lambda m: "45 minutes" if m[1] else "15 minutes", text)
     return re.sub(r"\s+", " ", re.sub(r"[*_`’‘]", lambda m: "'" if m[0] in "’‘" else "", text)).strip()
 
 
@@ -49,14 +56,26 @@ def _words_to_numbers(text: str) -> str:
     text = re.sub(r"^(?:about|around|approximately|approx\.?|roughly|scant|heaped|heaping|generous|level)\s+", "", text)
     text = re.sub(r"^half (?:an? )?", "1/2 ", text)
     text = re.sub(r"^(a|an|one) half\b", "1/2", text)
-    text = re.sub(rf"^({NUMBER}) whole (?={UNIT})", r"\1 ", text)  # 1 whole bunch
-    text = re.sub(r"^(?:an? )?(pinch|dash|handful|knob|bunch)(?=es|s|\b)", r"1 \1", text)
+    text = re.sub(rf"^({NUMBER}) (?:whole|heaped|heaping|level|flat|rounded|scant|generous|full) (?=(?:{UNIT})\b)", r"\1 ", text)  # 1 whole bunch, 2 heaped tablespoons
+    text = re.sub(r"^(?:an? )?(?:(?:small|large|big|good) )?(pinch|dash|handful|knob|bunch)(?=es|s|\b)", r"1 \1", text)
+    text = re.sub(rf"^({NUMBER}) (?:small|medium|large|big) (?=bunch|handful)", r"\1 ", text)
     first = re.match(r"([a-z]+)\s", text)
     return f"{WORDS[first[1]]} {text[first.end():]}" if first and first[1] in WORDS else text
 
 
 def read_amount(line: str) -> tuple[float, str] | None:
     """Amount and stored unit of an ingredient line, or None when the line does not say it clearly."""
+    text = plain(line)
+    found, more = _first_amount(text), PLUS.search(text)
+    extra = to_stored(number(more[1]), more[3]) if more else None
+    if not found or not extra or extra[1] == "piece" or TWO_AMOUNTS.match(_words_to_numbers(text)):
+        return found
+    if found[1] == extra[1]:
+        return round(found[0] + extra[0], 2), found[1]
+    return (float(round(found[0] * ML[found[1]] + extra[0] * ML[extra[1]])), "ml") if {found[1], extra[1]} <= ML.keys() else found
+
+
+def _first_amount(line: str) -> tuple[float, str] | None:
     if VAGUE.match(plain(line)):
         return None
     text = _words_to_numbers(plain(line))
@@ -75,8 +94,17 @@ def read_amount(line: str) -> tuple[float, str] | None:
     if not start:
         return None
     count, rest = number(start[1]), text[start.end():]
+    if garlic := re.match(r"(?:(?:small|medium|large|whole) )*(?:heads?|bulbs?) (?:of )?(?:fresh )?garlic\b|garlic (?:heads?|bulbs?)\b", rest):  # Our garlic counts cloves.
+        cloves = re.search(rf"{RANGE} (?:\w+ ){{0,2}}cloves?\b", rest[garlic.end():])
+        return (number(cloves[1]) if cloves else 10 * count), "piece"
+    if re.match(r"(?:lemon|lime|orange) wedges?\b", rest):
+        return max(round(count / 8 * 2) / 2, 0.5), "piece"
+    if re.search(r"\bdouble (?:pie )?crust\b|\bcrusts? \((?:2|two) dis[ck]s\b", rest):  # One for the bottom and one for the top.
+        return 2 * count, "piece"
     if re.match(r"sticks?\b.*\b(?:butter|margarine)\b", rest):  # A stick of butter in the USA. A stick of celery is a piece.
         return round(count * 113.4), "g"
+    if re.match(r"(?:an? |of an? )?blocks? (?:of )?(?:\w+ )?(?:butter|margarine)\b", rest) and not WEIGHT.search(rest):  # The usual one in Poland.
+        return round(count * 200), "g"
 
     several = re.match(rf"x\s*{WEIGHT.pattern}", rest)
     if several:
@@ -102,6 +130,9 @@ def read_amount(line: str) -> tuple[float, str] | None:
                 return (metric[0] * count if each else metric[0]), metric[1]
     if stored and name in ("oz", "ounce", "ounces", "lb", "lbs", "pound", "pounds"):
         return neat(stored[0]), "g"
+    if re.match(r"bunch(?:es)?\b|batch(?:es)? (?:of )?(?:green onions?|scallions?)\b", rest) and not HERBS.search(rest):
+        weight = WEIGHT.search(rest)
+        return (_times(count, weight[1], weight[3]) if weight else (count * 100, "g") if re.search(r"\bonions?\b|\bscallions?\b", rest) else None)
     return (round(stored[0], 2), stored[1]) if stored else None
 
 
@@ -141,14 +172,14 @@ def neat(grams: float) -> float:
 
 
 UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
-DURATION = re.compile(rf"{RANGE}[\s-]*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)\b", re.I)
+DURATION = re.compile(rf"{RANGE}[\s-]*(?:(?:additional|more|extra|further|full) )?(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)\b", re.I)
 
 
 def read_time(text: str) -> tuple[int, str] | None:
     """Seconds for the timer (the shorter time, so people look in time) and the text to show."""
     text = plain(text)
     text = re.sub(r"\b(?:an?|one|another) (?=(?:hour|minute|day))", "1 ", re.sub(r"\bhalf (?:an? )hour", "30 minutes", text))
-    text = re.sub(r"\b(" + "|".join(w for w in WORDS if w not in ("a", "an", "zero")) + r")\b(?=\s*(?:-|to|or|sec|min|hour))",
+    text = re.sub(r"\b(" + "|".join(w for w in WORDS if w not in ("a", "an", "zero")) + r")\b(?=\s*(?:-|to|or|(?:more |additional |full )?(?:sec|min|hour)))",
                   lambda m: str(WORDS[m[1]]), text)
     text = re.sub(r"overnight", "8 hours", text)
     parts = DURATION.findall(text)
@@ -212,6 +243,9 @@ def read_temperature(text: str, scale: str | None = None) -> tuple[int, str] | N
     return round(celsius), f"{round(celsius)} °C"
 
 
+INCH = r"(?:[\s-]*(?:inch(?:es)?\b|in\b(?!\s+(?:the|an?|each|your|one|two|batch\w*|total)\b))|\")"
+
+
 def in_centimetres(text: str) -> str:
     """Inches become centimetres. "9x13" and "9 by 13" baking dishes are always in inches."""
     def metric(match: re.Match) -> str:
@@ -221,18 +255,33 @@ def in_centimetres(text: str) -> str:
         return "–".join(dict.fromkeys(values)) + " cm"
 
     def both(match: re.Match) -> str:
-        sides, inches = [float(match[1]), float(match[2])], re.search(r"inch|\"", match[0])
+        sides, inches = [number(match[1]), number(match[2])], re.search(r"inch|\"", match[0]) or not known and pans  # "8x4 or 9x5-inch"
         fits = inches or not known and all(5 <= side <= 18 for side in sides)
-        return " x ".join(f"{side * 2.54:.0f}" for side in sides) + " cm" if fits else match[0]
+        return " x ".join(f"{side * 2.54:.0f}" if side >= 4 else f"{round(side * 5.08) / 2:g}" for side in sides) + " cm" if fits and max(sides) < 40 else match[0]
 
-    text = plain(text)
-    known = re.search(r"\d\s*(?:cm|centimet)", text)
-    text = re.sub(r"(?<![\d.])(\d{1,2}(?:\.\d+)?)[\s-]*(?:inch(?:es)?|\")?\s*(?:x|by|×)\s*(\d{1,2}(?:\.\d+)?)\b(?:[\s-]*(?:inch(?:es)?\b|\"))?", both, text)
-    return re.sub(rf"{RANGE}[\s-]*(?:inch(?:es)?\b|\"|in\b)", metric, text)
+    text = re.sub(rf"{RANGE}{INCH}([\s-]*thick)?\s*\(([\d.]+(?:\s*-\s*[\d.]+)?)[\s-]*(mm|cm)\)", r"\4 \5\3", plain(text))  # The page's own "¼-inch (6-mm)" is more exact.
+    text = re.sub(rf"({NUMBER}) (?:of )?an? (?=inch)", r"\1 ", re.sub(r"\bhalf (?=an? inch|inch)", "1/2 ", text))
+    text = re.sub(r"\ban (?=inch)", "1 ", text)
+    text = re.sub(rf"\b({'|'.join(w for w in WORDS if len(w) > 2 and w not in ('half', 'zero', 'dozen'))})[\s-]+(?=inch)", lambda m: f"{WORDS[m[1]]} ", text)
+    known, pans = re.search(r"\d[\s-]*(?:cm|centimet)", text), re.search(r"x\s*\d+(?:\.\d+)?[\s-]*(?:inch|\")", text)
+    text = re.sub(rf"(?<![\d./])({NUMBER})[\s-]*(?:inch(?:es)?|\")?\s*(?:x|by|×)\s*({NUMBER})\b(?:[\s-]*(?:inch(?:es)?\b|\"))?", both, text)
+    return re.sub(rf"{RANGE}{INCH}", metric, text)
+
+
+GLYPHS = {"1/2": "½", "1/3": "⅓", "2/3": "⅔", "1/4": "¼", "3/4": "¾", "1/8": "⅛"}
+
+
+def _fraction(match: re.Match) -> str:
+    whole, part = match[1] or "", match[2]
+    return f"{whole}{GLYPHS[part]}" if part in GLYPHS else f"{number(match[0]):.2f}".rstrip("0")
 
 
 def read_other(text: str) -> str | None:
     """Sizes and counts such as "1-inch cubes"."""
     text = in_centimetres(text)
-    text = re.sub(r"\d+/\d+", lambda m: f"{number(m[0]):.2f}".rstrip("0"), text)
+    if not re.search(r"\d[\s-]*l(?:it|\b)", text):
+        text = re.sub(rf"({NUMBER})[\s-]*(?:quarts?|qt)\b\.?(?=(\s+(?:of|water|broth|stock)\b)?)",
+                      lambda m: f"{max(round(number(m[1]) * 0.946 * 2) / 2, 0.5):g} litre{'s' if m[2] else ''}", text)
+    text = re.sub(rf"({NUMBER}) (?:metric cups?|(dag|dkg))\b", lambda m: f"{number(m[1]) * 10:g} g" if m[2] else f"{number(m[1]) * 250:g} ml", text)
+    text = re.sub(r"(?:\b(\d+) )?\b(\d+/\d+)", _fraction, text)
     return text if numbers(text) or re.search(r"\d", text) else None

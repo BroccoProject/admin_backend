@@ -7,16 +7,18 @@ import httpx
 import pytest
 from PIL import Image
 
+from domain.recipes.matching import Names
 from domain.recipes.models import RecipeInput
 from helpers import ingredient
 from infrastructure.ai.base import AIBadAnswer, AILimitReached
 from infrastructure.ai.service import TextAI
 from infrastructure.database.connection_admin import AsyncAdminSessionLocal
-from infrastructure.database.models import ImportItem, Ingredient
+from infrastructure.database.models import ImportItem, Ingredient, Technique
 from services.pipeline import checks, forms
-from services.pipeline.pages import PageError, PageReader, extract, groups_in_text, page_text, portions
+from services.pipeline.pages import PageError, PageReader, extract, groups_in_text, one_way, page_text, portions
 from services.pipeline.photos import PhotoFinder, certain, other_spelling, shows
-from services.pipeline.pipeline import Pipeline, right_values, size
+from services.pipeline.pipeline import OTHER_RECIPE, Pipeline, in_this_line, right_values, size, technique_for
+from services.pipeline.translate import is_english, mistake
 from services.recipes.videos import VideoFinder
 from worker import Worker
 
@@ -169,6 +171,94 @@ async def test_pasted_text_never_opens_its_link(kitchen):
     assert item["state"] in ("ready", "check"), item["message"]
     assert "refuses.com" not in opened and "Do not use these websites: refuses.com" in ai.prompts[0]
     assert (await kitchen.get(f"/imports/review/{item['id']}")).json()["base"]["url"] == "https://refuses.com/my-recipe"
+
+
+POLISH = ["Składniki:", "300 g piersi z kurczaka", "Ryż - 1 szklanka", "3 łyżki oliwy", "Sól", "", "Przygotowanie:",
+          "Na oliwie smażyć kurczaka przez 5-7 minut na złoty kolor.", "Dodać ryż i piec 20 minut w 200 stopniach.", "Doprawić solą i podawać."]
+IN_ENGLISH = ["Chicken rice bake", "Ingredients:", "300 g chicken breast", "1 metric cup rice", "3 tablespoons olive oil", "Salt", "Method:",
+              "Fry the chicken in the olive oil for 5-7 minutes until golden.", "Add the rice and bake for 20 minutes at 200 °C.", "Season with salt and serve."]
+
+
+def translation(*lines) -> dict:
+    return {"translated": [{"number": n, "text": text} for n, text in enumerate(lines, 1)]}
+
+
+def polish_facts() -> dict:
+    """What AI copies from the English text."""
+    found = facts() | {"servings": {"value": None, "quote": None}, "total_minutes": {"value": None, "quote": None}}
+    foods = [("chicken breast", "300", "g"), ("rice", "1", "metric cup"), ("olive oil", "3", "tablespoons"), ("salt", None, None)]
+    found["ingredients"] = [{"name": n, "amount": a, "unit": u, "prep": None, "quote": q} for (n, a, u), q in zip(foods, IN_ENGLISH[2:6])]
+    times = [(["5-7 minutes"], [], "until golden"), (["20 minutes"], ["200 °C"], None), ([], [], None)]
+    found["steps"] = [{"action": "x", "times": t, "temperatures": c, "other_numbers": [], "done_when": d, "quote": q} for (t, c, d), q in zip(times, IN_ENGLISH[7:])]
+    return found
+
+
+async def test_a_polish_recipe_is_translated_and_every_line_is_checked(kitchen):
+    wrong = [line.replace("3 tablespoons", "3 teaspoons").replace("300 g", "330 g") for line in IN_ENGLISH]
+    made = cards()
+    for card in made["cards"]:
+        card["ingredients"] = [n for n in card["ingredients"] if n <= 4]
+    made["cards"][-1]["ingredients"] = [4]
+    ai = FakeAI(translated=[translation(*wrong), translation(*IN_ENGLISH)], servings=polish_facts(), dish=made)
+    started = await kitchen.post("/imports/paste", json={"name": "Zapiekanka z kurczakiem i ryżem", "text": "\n".join(POLISH)})
+    await work(ai)
+    item = (await kitchen.get(f"/imports/{started.json()['id']}")).json()["items"][0]
+    assert item["state"] in ("ready", "check"), item["message"]
+    assert item["name"] == "Chicken rice bake" and item["log"][0]["text"].startswith("Translated into English.")
+    assert "[4] the number 300 is missing" not in ai.prompts[1] and "[3] the number 300 is missing" in ai.prompts[1] and "[5] it has to say tablespoon" in ai.prompts[1]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    assert [(i["amount"], i["unit"], i["original"]) for i in detail["ingredients"]] == [
+        (300, "g", [POLISH[1]]), (200, "g", [POLISH[2]]), (3, "tbsp", [POLISH[3]]), (None, None, [POLISH[4]])]
+    assert detail["cards"][0]["original"] == [POLISH[7]] and detail["recipe"]["data"]["title"] == "Chicken rice bake"
+    assert next(c for c in detail["checks"] if c["text"].startswith("The translation"))["ok"]
+
+
+async def test_what_ai_translates_wrong_twice_is_a_question(kitchen):
+    wrong = [line.replace("20 minutes", "25 minutes") for line in IN_ENGLISH]
+    started = await kitchen.post("/imports/paste", json={"name": "Zapiekanka", "text": "\n".join(POLISH)})
+    given = polish_facts()
+    given["steps"][1] |= {"times": ["25 minutes"], "quote": wrong[8]}
+    await work(FakeAI(translated=translation(*wrong), servings=given))
+    item = (await kitchen.get(f"/imports/{started.json()['id']}")).json()["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    assert [p["text"] for p in detail["problems"] if p["check"] == "translation"] == [f"'{POLISH[8]}' became '{wrong[8]}', but the number 20 is missing"]
+
+    # AI gave the Polish lines back.
+    started = await kitchen.post("/imports/paste", json={"name": "Bigos", "text": "\n".join(POLISH)})
+    await work(FakeAI(translated=translation("Bigos", *filter(None, POLISH))))
+    item = (await kitchen.get(f"/imports/{started.json()['id']}")).json()["items"][0]
+    assert item["state"] == "failed" and item["message"] == "The recipe could not be translated. Paste it in English."
+
+
+async def test_a_link_to_a_polish_page_is_translated_too(kitchen):
+    def page(request):
+        if request.url.host != "babcia.pl" or request.url.path == "/robots.txt":
+            return web(request)
+        text = html("Zapiekanka z ryżem", POLISH[1:5])
+        for ours, theirs in zip(STEPS, POLISH[7:]):
+            text = text.replace(json.dumps(ours), json.dumps(theirs))
+        return httpx.Response(200, html=text.replace("2 servings", "1 blacha"))
+    made = translation(IN_ENGLISH[0], *IN_ENGLISH[2:6], *IN_ENGLISH[7:])
+    given = polish_facts()
+    item = (await run(kitchen, FakeAI(translated=made, servings=given), "https://babcia.pl/zapiekanka", transport=page))["items"][0]
+    assert item["state"] in ("ready", "check"), item["message"]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    assert detail["recipe"]["data"]["title"] == "Chicken rice bake" and detail["base"]["url"] == "https://babcia.pl/zapiekanka"
+    assert detail["ingredients"][2]["original"] == [POLISH[3]] and "We estimated 4" in " ".join(p["text"] for p in detail["problems"]), "One tray is not one portion"
+
+
+@pytest.mark.parametrize("theirs, ours, why", [
+    ("1,5 szklanki mleka", "1.5 metric cups milk", None), ("20 dag mąki", "20 dag plain flour", None), ("Łyżka oliwy", "1 tablespoon olive oil", None),
+    ("dwa jajka", "2 eggs", None), ("Wymieszać łyżką.", "Stir with a spoon.", None), ("Mąka - 2 szklanki", "2 metric cups plain flour", None),
+    ("piec pół godziny", "bake for 30 minutes", None), ("2 łyżeczki cukru", "2 tablespoons sugar", "it has to say teaspoon"), ("2 szklanki mąki", "2 cups plain flour", "it has to say metric cup"),
+    ("sól", "2 teaspoons salt", "the number 2 is not in the original"), ("20 dag sera", "200 g cheese", "the number 20 is missing"), ("Pieprz", "", "it is missing")])
+def test_what_code_sees_in_a_translation(theirs, ours, why):
+    assert mistake(theirs, ours) == why
+
+
+def test_which_text_is_english():
+    assert is_english("\n".join([*INGREDIENTS, *STEPS])) and is_english("\n".join(IN_ENGLISH)) and not is_english("\n".join(POLISH))
+    assert not is_english("500 g Mehl, 2 Eier. Das Mehl in eine Schüssel geben, die Eier dazu geben und in der Pfanne mit Öl braten.")
 
 
 async def test_a_dish_that_too_few_sites_have_is_refused(kitchen):
@@ -443,6 +533,8 @@ async def test_daily_limit(kitchen):
     await kitchen.patch("/settings", json={"recipes_per_day": 1})
     result = await run(kitchen, FakeAI(), "Chicken rice bake", "Rice bake with chicken and cheese")
     assert [i["state"] for i in result["items"]] == ["ready", "waiting"]
+    many = await kitchen.post("/imports", json={"lines": [f"Dish number {n}" for n in range(150)]})
+    assert len((await kitchen.get(f"/imports/{many.json()['id']}")).json()["items"]) == 150, "Only the day has a limit, a run has none"
 
 
 async def test_pages_that_refuse_and_private_addresses():
@@ -520,6 +612,15 @@ def test_page_weights_and_unsafe_temperatures():
     assert weighed({**kilo, "quote": "1 kg chicken wings"}, wing) == (550, "g", "(1000 g with bones)")
     assert weighed({**kilo, "quote": "1 kg bone-in pork chops"}, pork) == (750, "g", "(1000 g with bones)")
     assert weighed({**kilo, "quote": "1 kg boneless short ribs"}, pork) == weighed({**kilo, "quote": "1 kg ribeye"}, pork) == (1000, "g", None)
+    assert weighed({**kilo, "quote": "1 kg bone-in chicken wings, see notes to use boneless"}, wing)[0] == 550
+    one_of = {"amount": 1, "unit": "piece", "prep": None}
+    breast = Ingredient(id=uuid4(), name="chicken breast", food_group="poultry")
+    whole_turkey, ham = Ingredient(id=uuid4(), name="whole turkey", food_group="poultry"), Ingredient(id=uuid4(), name="ham", food_group="meat", grams_per_piece=28)
+    assert weighed({**kilo, "quote": "2 pound turkey"}, whole_turkey)[0] == 680 and weighed({**kilo, "quote": "1 kg whole chicken breasts"}, breast)[0] == 1000
+    assert weighed({**kilo, "name": "ham bone", "amount": 1, "unit": "piece", "quote": "1 meaty ham bone"}, ham) == (None, None, "1 piece for the taste")
+    carcass = Ingredient(id=uuid4(), name="turkey carcass", food_group="poultry")
+    assert weighed({**one_of, "name": "turkey carcass", "quote": "1 turkey carcass (from a 12- to 14-pound turkey)"}, carcass)[:2] == (None, None)
+    assert Pipeline._food({"amount": None, "unit": None, "prep_note": "1 piece for the taste"}, ham).grams == 0
     one = {"amount": 1, "unit": "piece", "prep": None}
     assert weighed({**one, "quote": "1 French baguette, cut into slices"}, bread) == (250, "g", None)
     assert weighed({**one, "quote": "1 slice baguette"}, bread) == (1, "piece", None)
@@ -637,8 +738,11 @@ def test_numbers_in_cards_read_well():
     assert checks.fill_in("Cut it into cubes of {n2}.", slots) == "Cut it into cubes of 2–2.5 cm."
     assert checks.fill_in("Shape it into a loaf about 23 x 13 cm loaf.", slots) == "Shape it into a loaf about 23 x 13 cm."
     assert checks.fill_in("Use a dish, about 23 x 33 cm dish, or a 30 cm (30-cm) pan.", slots) == "Use a dish, about 23 x 33 cm, or a 30 cm pan."
-    assert checks.fill_in("Blend some of the beans with some of the broth.", slots) == "Blend some of the beans with some of the broth."
+    assert checks.fill_in("Blend some of the beans with some of the water.", slots) == "Blend some of the beans with some of the water."
     assert checks.fill_in("Drop it in {n3}, with {n4}.", slots) == "Drop it in ¼-cupfuls, with 1½ tablespoons."
+    slots = {"n1": {"label": "2.5 cm (2.5-cm)"}, "n2": {"label": "1 cm thick"}, "n3": {"label": "23 x 33 cm/23 x 33-cm pan"}, "t1": {"label": "12–16 minutes"}}
+    assert checks.fill_in("Pour in {n1} of water.", slots) == "Pour in 2.5 cm of water." and checks.fill_in("Roll it {n2} thick.", slots) == "Roll it 1 cm thick."
+    assert checks.fill_in("Use a {n3}.", slots) == "Use a 23 x 33 cm pan." and checks.fill_in("Bake it {t1} per pound.", slots) == "Bake it 12–16 minutes per 450 g."
 
 
 def test_the_safety_check_is_on_the_card_that_cooks_the_meat_and_not_where_it_is_warmed_up():
@@ -650,8 +754,15 @@ def test_the_safety_check_is_on_the_card_that_cooks_the_meat_and_not_where_it_is
 
 
 def test_headings_and_quotes_of_pages():
+    assert checks.is_heading("How to make the prime rib:") and not checks.is_heading("Bake it for 20 minutes:")
     assert checks.is_heading("Cooking") and not checks.is_heading("Serve.") and not checks.is_heading("Bake for 20 minutes")
     assert checks.sentences("Cook it, which can lead to burning.Some like it. Done!") == ["Cook it, which can lead to burning.", "Some like it.", "Done!"]
+    listed = {"ingredients": [{"name": n} for n in ("beef", "black beans", "tomatoes", "avocado", "red onion", "cheese")], "steps": []}
+    row = "browned beef, black beans, tomatoes, avocado, red onion and cheese"
+    for text, copied in ((f"Add {row}.", 0), ("Stir it slowly with a big wooden spoon until everything is hot.", 1)):
+        draft = forms.CardsDraft.model_validate(cards() | {"cards": [{"title": "x", "text": text, "done_when": None, "from_steps": [1], "ingredients": []}] * 2})
+        found = checks.card_problems(draft, {**listed, "steps": [{"quote": f"{text} Then serve.", "times": [], "temperatures": [], "others": []}]})
+        assert sum(p["check"] == "copy" for p in found) == 2 * copied, "Nobody can say a list of foods in other words"
     assert checks.SERVING.search("Fresh fruit, jams and nuts are a few of our favorites.")
     assert checks.SERVING.search("Serve warm with rice, quinoa or noodles.") and not checks.SERVING.search("Add the oil.")
 
@@ -673,6 +784,26 @@ def test_double_lines_and_headings_of_a_page():
     assert a_page(lines[:3] * 2)["ingredients"] == lines[:3], "The whole list twice is one list"
     assert a_page(lines)["groups"] == [""] * 4 and "Other ingredients" not in page_text(a_page(lines))
     assert groups_in_text("Ingredients:\n1 lb beef\nFor the sauce:\n2 tbsp soy sauce\nMethod:\nFry it.") == {"2 tbsp soy sauce": "For the sauce"}
+
+
+def test_headings_that_a_page_writes_into_its_list():
+    page = a_page(["For the cake:", "2 eggs", "1 cup sugar", "For the ganache:", "1 cup cream"])
+    assert page["ingredients"] == ["2 eggs", "1 cup sugar", "1 cup cream"] and page["groups"] == ["For the cake", "For the cake", "For the ganache"]
+
+
+def test_a_page_with_two_ways_to_cook_the_dish():
+    """Pesto chicken had cards for the grill and then for the oven, and took both times together."""
+    start, grill, oven, rest = "Coat the chicken.", "Cook it for 6 minutes per side.", "Bake it for 50 minutes.", "Let it rest."
+    assert one_way([start, "Grill:", grill, "Oven Baked:", oven]) == [start, "Grill:", grill]
+    assert one_way([start, "Grill:", grill, "Oven Baked:", oven, "To serve:", rest]) == [start, "Grill:", grill, "To serve:", rest]
+    assert one_way([start, f"TO GRILL: {grill}", "Bake", f"TO BAKE: {oven}", rest]) == [start, f"TO GRILL: {grill}", rest]
+    for steps in (["Bake", oven, "Bake", rest], ["Grill the lemons: Heat a pan.", "Grill the chicken: Now cook it."], ["Fry: Brown it.", "Bake: Finish it."]):
+        assert one_way(steps) == steps
+
+
+def test_a_recipe_that_needs_another_recipe():
+    assert all(map(OTHER_RECIPE.search, ["1 recipe turkey brine", "½ recipe homemade caesar dressing", "¼ cup masala paste (recipe follows)", "1 batch flank steak marinade"]))
+    assert not any(map(OTHER_RECIPE.search, ["1 cup carrots (see recipe notes to pickle them)", "2 cups marinara sauce (homemade or jarred)"]))
 
 
 @pytest.mark.parametrize("text, expected", [("4 servings", 4), ("750 grams", None), ("1 loaf", None), ("2 dozen cookies", 24), ("60 cookies", 60), ("6-8 people", 6), ("0", None), (None, None)])
@@ -712,8 +843,54 @@ def test_times_and_temperatures_of_a_step():
     assert [(t["label"], t["longest"], t["needed"]) for t in made["steps"][0]["times"]] == [("1 hour", False, True), ("8 hours", True, False)]
     assert (made["minutes"], made["page_minutes"]) == (90, 30), "The page forgot the hour of waiting. Storing is no part of cooking"
     assert not any("180" in text for text in wrong), "Turning the pan is no temperature"
+    made, wrong = clean(steps=[
+        {"quote": "Roast for 12 to 16 minutes per pound.", "times": ["12 to 16 minutes"]}, {"quote": "Top with cheese (if using) and bake for 10 minutes.", "times": ["10 minutes"]},
+        {"quote": "Serve right away or chill it for 1 hour.", "times": ["1 hour"]}, {"quote": "Freeze the steak for 30 minutes, so it is easier to cut.", "times": ["30 minutes"]},
+        {"quote": "Marinate for 20 minutes (at room temperature or refrigerated).", "times": ["20 minutes"]}, {"quote": "Add garlic and cook 1 more minute."}])
+    assert [(t["needed"], t["per_weight"]) for s in made["steps"] for t in s["times"]] == [(False, True), (True, False), (False, False), (True, False), (True, False)]
+    assert wrong == ["Step 6: a time or temperature with 1 was left out"]
+    made, _ = clean(steps=[{"quote": "Marinate for at least 6 hours and preferably overnight.", "times": ["at least 6 hours", "overnight"]},
+                           {"quote": "Simmer for 3-4 hours. This can also be cooked in a slow cooker for 10-12 hours.", "times": ["3-4 hours", "10-12 hours"]}])
+    assert [t["needed"] for s in made["steps"] for t in s["times"]] == [True, False, True, False]
     _, wrong = clean(steps=[{"quote": "Bake at 400 degrees."}])
     assert "Step 1: a time or temperature with 400 was left out" in wrong
+
+
+def test_lines_without_a_food_and_notes():
+    assert clean([("mix-ins of choice", "1.5", "cups", "1 1/2 cups mix-ins of choice"), ("egg", "2", None, "2 eggs")])[0]["ingredients"][0]["amount"] == 360
+    made, _ = clean([("toppings", None, None, "Toppings as desired"), ("parsley", "small", "handful", "small handful parsley and basil"), ("basil", "small", "handful", "small handful parsley and basil")])
+    assert [(i["name"], i["amount"]) for i in made["ingredients"]] == [("parsley", 12.5), ("basil", 12.5)]
+
+
+def food(name: str, group: str, **more) -> Ingredient:
+    return Ingredient(id=uuid4(), name=name, food_group=group, aliases=[], **more)
+
+
+def test_how_lean_the_mince_is():
+    lean, usual = food("lean beef mince", "meat"), food("beef mince", "meat")
+    names = Names.build((i, i.name, i.aliases) for i in (lean, usual))
+    found = {quote: in_this_line(names, "x", start, {"quote": quote, "unit": "g", "amount": 1})[1].name for quote, start in (
+        ("1 lb 85% lean ground beef", lean), ("1 lb lean ground beef (80/20)", lean), ("1 lb ground beef (93% lean)", usual), ("1 lb lean ground beef", lean))}
+    assert list(found.values()) == ["beef mince", "beef mince", "lean beef mince", "lean beef mince"]
+
+
+def test_amounts_that_only_the_steps_name():
+    """The list said "vegetable oil", and the steps used 2 teaspoons and 3 tablespoons."""
+    oil, sesame = food("vegetable oil", "fat", grams_per_ml=0.92), food("sesame oil", "fat", grams_per_ml=0.92)
+    steps = [{"quote": "Heat 2 teaspoons of vegetable oil."}, {"quote": "Add 3 tablespoons of vegetable oil and 1 tablespoon sesame oil."}]
+    listed = [{"name": i.name, "quote": i.name, "amount": None, "unit": None, "prep": None} for i in (oil, sesame)]
+    lines = Pipeline.__new__(Pipeline)._lines({"ingredients": listed, "steps": steps}, [oil, sesame])
+    assert [(line["amount"], line["unit"], len(line["parts"])) for line in lines] == [(55, "ml", 1), (1, "tbsp", 1)]
+    listed[0]["quote"] = "vegetable oil, for greasing"
+    assert Pipeline.__new__(Pipeline)._lines({"ingredients": listed, "steps": steps}, [oil, sesame])[0]["amount"] is None
+
+
+def test_a_technique_belongs_to_the_card_that_names_it():
+    rest, sear, pasta = (Technique(name=n, words=w) for n, w in (("Rest meat", ["rest"]), ("Sear", ["sear", "brown the beef"]), ("Cook pasta", ["cook the pasta"])))
+    every = [rest, sear, pasta]
+    assert technique_for(every, "Brown the beef", "Let it rest later.", True) == (sear, True)
+    assert technique_for(every, "Finish it", "Add the rest of the sauce, then cook the pasta.", True) == (pasta, False)
+    assert technique_for(every, "Rest the dough", "Leave it for an hour.", False) == (None, False)
 
 
 async def test_every_card_gets_its_own_amount(kitchen):
@@ -1004,6 +1181,7 @@ def test_waiting_times_that_add_up():
     assert total(20, ("Leave the salmon out for 15 minutes.", 15), ("Bake it for 12 minutes.", 12)) == 27
     assert total(20, ("Bake the wings.", 15), ("While the wings cook, simmer the sauce.", 10)) == 20 and total(35, ("Bake it.", 20), ("Serve it.", None)) == 35
     assert total(None, ("Bake it.", 20)) is None, "Nobody knows the time, so a person is asked"
+    assert checks.with_timers(30, [{"instruction": "Eat it now, or chill it.", "duration_seconds": 3600, "extra_time": True}]) == 30
 
 
 @pytest.mark.parametrize("sites, kcal, problem, skipped", [

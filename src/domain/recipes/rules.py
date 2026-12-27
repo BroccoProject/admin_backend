@@ -16,7 +16,7 @@ MOST_KCAL = 2000  # Nobody eats that much at once, so an amount or the number of
 # These may be listed without an amount ("salt to taste").
 WITHOUT_AMOUNT = {"spice", "fat"}
 # So may a lemon wedge next to the plate. It is too little to count.
-ON_THE_SIDE = re.compile(r"\b(to serve|for serving|garnish|optional|to taste|for (?:mopping|dipping|drizzling|sprinkling))\b", re.I)
+ON_THE_SIDE = re.compile(r"\b(to serve|for serving|garnish|optional|to taste|for the taste|toppings|for (?:mopping|dipping|drizzling|sprinkling|squeezing|greasing|the pan))\b", re.I)
 
 PROTEIN_NAMES = {
     "poultry": [("turkey", "turkey"), ("", "chicken")],

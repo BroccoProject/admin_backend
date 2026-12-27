@@ -12,7 +12,8 @@ OIL, BUTTER, EGGS = Food(["olive oil"], grams_per_ml=0.92), Food(["unsalted butt
     ("Add 1 tbsp sesame oil.", OIL, ["sesame oil"], []), ("Add half of the peanut butter.", BUTTER, ["peanut butter"], []),
     ("Add half of the pasta to the butter.", BUTTER, [], []), ("Whisk 2 eggs and 1 egg yolk.", EGGS, [], [(2, "piece")]),
     ("Pour in 2 cups chicken broth.", Food(["chicken"]), ["chicken broth"], []), ("Add half of the sauce.", Food(["soy sauce"]), [], []),
-    ("Cook for 5 minutes in butter.", BUTTER, [], []),
+    ("Cook for 5 minutes in butter.", BUTTER, [], []), ("Beat in 1/4 cup (50 g) of the butter.", BUTTER, [], [(60, "ml")]),
+    ("Reserve 1 cup of the pasta cooking water.", Food(["pasta"]), [], []),
 ])
 def test_what_a_step_says_about_a_food(step, food, others, expected):
     assert named(step, food, others) == expected
@@ -32,6 +33,12 @@ def test_what_a_step_says_about_a_food(step, food, others, expected):
     # The first card needs all of it, the next ones only talk about it.
     ((600, "g"), "600 g chicken", Food(["chicken breast"]), [[1], [2]], ["Season the chicken.", "Fry the chicken."], [(600, "g"), None]),
     ((100, "g"), "100 g butter, plus more for the pan", BUTTER, [[1], [2]], ["Grease the pan with butter.", "Melt the butter."], [None, (100, "g")]),
+    ((60, "ml"), "1/4 cup oil", OIL, [[1], [2]], ["Preheat the oven. Grease the pan.", "Mix the oats with the oil."], [None, (60, "ml")]),
+    ((2, "tbsp"), "2 tbsp oil (plus additional for rubbing)", OIL, [[1], [2]], ["Rub a little oil on the fish.", "Heat the oil."], [None, (2, "tbsp")]),
+    # The first batch needs all of it on the table. A cup of slices is never exactly the weight on the list.
+    ((4, "piece"), "4 strips bacon", Food(["bacon"], 25), [[1], [2]], ["Put the bacon in the basket.", "Repeat with the remaining bacon."], [(4, "piece"), None]),
+    ((1000, "g"), "1 kg apples", Food(["apples"], 180, 0.46), [[1], [2]], ["Slice 7 cups of apples.", "Add the apples."], [(1000, "g"), None]),
+    ((40, "g"), "1/4 cup + 2 teaspoons cornstarch", Food(["cornstarch"], grams_per_ml=0.54), [[1], [2]], ["Toss it in 1/4 cup cornstarch.", "Stir in the cornstarch."], [(30, "g"), (8, "g")]),
     ((3, "tbsp"), "3 tbsp oil", OIL, [[1]], ["Heat 1 tablespoon oil."], [(3, "tbsp")]), (None, "oil", OIL, [[1], [2]], ["", ""], [None, None]),
 ])
 def test_sharing_one_line_between_cards(total, line, food, cards, steps, expected):

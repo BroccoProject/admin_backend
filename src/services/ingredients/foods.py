@@ -74,7 +74,7 @@ ALLERGEN_WORDS = {
     "eggs": (r"eggs?|egg (?:yolk|white)s?|mayonnaise|mayo|aioli|meringue", r"vegan|egg[- ]free|replacer|roll|wrappers?|plant"),
     "gluten": (r"wheat|flour|bread|breadcrumbs?|panko|pasta|spaghetti|macaroni|penne|lasagn[ae]|couscous|bulgur|semolina|barley|rye|seitan|naan|pita|ciabatta|baguette|brioche|croutons?|farro|spelt"
                r"|crackers?|filo|phyllo|beer|noodles?|ramen|udon|orzo|oats?|bagels?|croissants?|breaded|soy sauce", r"rice|glass|shirataki|courgette|zucchini|squash|corn|almond|coconut|chickpea|gram|tapioca|potato|buckwheat|cassava|gluten[- ]free|lentil|quinoa|soy flour|ginger|root|non-alcoholic"),
-    "fish": (r"(?:cat|sword|monk)?fish|pollock|snapper|sole|herring|sea bass|salmon|tuna|cod|anchov(?:y|ies)|trout|sardines?|mackerel|haddock|halibut|tilapia|worcestershire", r"vegan|shellfish|crayfish|vegetarian"),
+    "fish": (r"(?:cat|sword|monk)?fish|pollock|snapper|sole|herring|sea bass|salmon|tuna|cod|anchov(?:y|ies)|trout|sardines?|mackerel|haddock|halibut|tilapia|worcestershire", r"vegan|shellfish|crayfish|vegetarian|tacos?"),
     "shellfish": (r"shrimps?|prawns?|crabs?|lobsters?|crayfish|langoustines?", r"vegan|apple|imitation"),
     "molluscs": (r"mussels?|clams?|oysters?|scallops?|squid|calamari|octopus", r"mushrooms?|vegan|vegetarian"),
     "soy": (r"soy|soya|tofu|edamame|tempeh|miso|tamari|teriyaki", r"soy[- ]free"),

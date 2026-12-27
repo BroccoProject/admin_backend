@@ -18,14 +18,13 @@ from infrastructure.ai.base import AIError
 from infrastructure.database.models import AppSetting, ImportBatch, ImportItem, Ingredient, Recipe, RecipeIngredient, RecipeVersion
 from services.ingredients.ingredient_service import IngredientService
 from services.pipeline import forms
-from services.pipeline.checks import CHECKS, FIXABLE, not_checked, with_timers
+from services.pipeline.checks import CHECKS, FIXABLE, not_checked, original, with_timers
 from services.pipeline.photos import Busy, PhotoFinder
 from services.pipeline.pipeline import STEPS, final_draft
 from services.recipes.recalculate import FOOD_FIELDS
 from services.recipes.recipe_service import RecipeService
 from services.settings.settings_service import SettingsService
 
-MAX_LINES = 40
 OPTION_HINTS = {
     "under_20": "ready in 20 minutes or less", "under_30": "ready in 30 minutes or less", "few_ingredients": "at most 6 ingredients, without oil, salt and spices",
     "one_pan": "cooked in a single pan, pot or tray", "air_fryer": "made in an air fryer", "no_cook": "nothing is heated",
@@ -48,8 +47,6 @@ class ImportService:
         lines = list(dict.fromkeys(re.sub(r"\s+", " ", line).strip() for line in lines if line.strip()))
         if not lines:
             raise InvalidInputError("Enter at least one dish name or link.")
-        if len(lines) > MAX_LINES:
-            raise InvalidInputError(f"That is {len(lines)} lines. At most {MAX_LINES} fit in one run.")
         items = []
         for position, line in enumerate(lines):
             link = line if re.match(r"https?://\S+$", line, re.I) else None
@@ -174,20 +171,20 @@ class ImportService:
         cards, lines = results["cards"]["cards"], {line["ingredient_id"]: line for line in results["match"]["lines"]}
         known = {i.id: i for i in (await self.db.execute(
             select(Ingredient).where(Ingredient.id.in_([line.ingredient_id for line in data.ingredients])))).scalars()}
-        same_length = len(cards) == len(data.steps)
+        same_length, page = len(cards) == len(data.steps), results["base"]["page"]
 
         def card(index: int, step) -> dict:
             made = cards[index] if same_length else next((c for c in cards if c["title"] == step.title), {"quotes": []})
             changed = made.get("instruction") != step.instruction or made.get("done_when") != step.done_when
             return {"title": step.title, "instruction": step.instruction, "done_when": step.done_when, "duration_seconds": step.duration_seconds,
                     "ingredients": [{"name": known[i.ingredient_id].name, "amount": i.amount, "unit": i.unit} for i in step.ingredients],
-                    "quotes": made["quotes"], "done_from": None if changed else made["done_from"], "changed": changed}
+                    "quotes": made["quotes"], "original": original(page, made["quotes"]), "done_from": None if changed else made["done_from"], "changed": changed}
 
         def ingredient(line) -> dict:
             row = known[line.ingredient_id]
             grams = Food(name=row.name, amount=line.amount, unit=line.unit, prep_note=line.prep_note, **{k: getattr(row, k) for k in FOOD_FIELDS}).grams
             return {"id": row.id, "name": row.name, "confirmed": row.confirmed, "matched_to": row.matched_to, "allergens": row.allergens, "amount": line.amount, "unit": line.unit,
-                    "quotes": lines.get(str(row.id), {"quotes": []})["quotes"], "grams": None if grams is None else round(grams),
+                    "quotes": (quotes := lines.get(str(row.id), {"quotes": []})["quotes"]), "original": original(page, quotes), "grams": None if grams is None else round(grams),
                     "protein_g": None if grams is None or row.protein_g is None else round(grams * float(row.protein_g) / 100, 1)}
 
         open_by_check = {}

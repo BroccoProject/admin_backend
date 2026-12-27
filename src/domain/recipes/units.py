@@ -5,6 +5,7 @@ UNITS = ("g", "ml", "tsp", "tbsp", "piece")
 
 # Other names: (unit to store, how many of it)
 CONVERSIONS = {
+    "dag": ("g", 10), "dkg": ("g", 10), "metric cup": ("ml", 250), "metric cups": ("ml", 250),  # From Polish recipes: 10 g, and a glass of 250 ml.
     "g": ("g", 1), "gram": ("g", 1), "grams": ("g", 1), "gr": ("g", 1),
     "kg": ("g", 1000), "kilogram": ("g", 1000), "kilograms": ("g", 1000), "kilo": ("g", 1000),
     "oz": ("g", 28.35), "ounce": ("g", 28.35), "ounces": ("g", 28.35),

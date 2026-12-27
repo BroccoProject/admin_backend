@@ -3,8 +3,7 @@ from pydantic import BaseModel, Field
 
 from api.dependencies.auth import CanReadRecipes, CanRunAgent
 from api.dependencies.services import get_catalogue_service
-from services.pipeline.catalogue import CatalogueService
-from services.pipeline.import_service import MAX_LINES
+from services.pipeline.catalogue import LOOK_AT, CatalogueService
 
 router = APIRouter(prefix="/sites", tags=["Recipe sites"])
 
@@ -27,7 +26,7 @@ async def add_site(new: NewSite, service: CatalogueService = Service):
 
 
 @router.get("/dishes", dependencies=[CanReadRecipes])
-async def find_dishes(count: int = Query(20, ge=1, le=MAX_LINES), site: list[str] = Query([]), service: CatalogueService = Service):
+async def find_dishes(count: int = Query(20, ge=1, le=LOOK_AT), site: list[str] = Query([]), service: CatalogueService = Service):
     return await service.dishes(count, site)
 
 

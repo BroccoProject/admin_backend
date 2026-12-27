@@ -51,7 +51,7 @@ SERVICES = {s.key: s for s in (
 class PanelSettings(BaseModel):
     text_service: TextKey = "claude_code"
     at_limit: Literal["wait", "local"] = "wait"
-    recipes_per_day: int = Field(40, ge=1, le=500)
+    recipes_per_day: int = Field(40, ge=1, le=10_000)
     recipes_per_site: int = Field(30, ge=1, le=1000)
     target_per_option: int = Field(15, ge=1, le=1000)
     # Publishing several recipes at once is off until enough of them were checked one by one.

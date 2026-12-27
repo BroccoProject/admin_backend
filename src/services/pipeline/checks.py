@@ -6,6 +6,7 @@ from collections import Counter
 from domain.recipes.amounts import (
     DURATION, NO_SCALE, NUMBER, TEMPERATURE, VAGUE, in_centimetres, numbers, plain, read_amount, read_other, read_temperature, read_time, usual_scale,
 )
+from domain.recipes.british import british
 from domain.recipes.matching import tokens
 from domain.recipes.models import MOST_MINUTES, MOST_PORTIONS
 from services.pipeline.forms import CardsDraft, Differences, Facts
@@ -19,7 +20,8 @@ FIXABLE = ("cards", "copy", "compare")
 
 # What a sentence is about. Only what is left over has to be on the ingredient list.
 OTHER_WAY = re.compile(r"\b(instead|substitute|swap|or use|leftovers?|store|freeze)\b", re.I)
-OPTIONAL = re.compile(r"\b(optional(?:ly)?|if desired|if you(?:'d)? (?:like|want|prefer|wish)|you can also|feel free|to your liking|garnish|top with"
+WISH = r"optional(?:ly)?|if desired|if you(?:'d)? (?:like|want|prefer|wish)|(?:you )?can also|feel free"
+OPTIONAL = re.compile(rf"\b({WISH}|to your liking|garnish|top with"
                       r"|also (?:very |really )?(?:nice|good|great|delicious|tasty|lovely))\b", re.I)
 SERVING = re.compile(r"\bserved?\b.*\b(?:with|over|on|alongside|in)\b|\b(?:for mopping|goes (?:well|great) with|enjoy with)\b"
                      r"|\bfavou?rite (?:toppings?|sides?)\b|\bfavou?rites\b|\btoppings? of (?:your )?choice\b", re.I)
@@ -31,10 +33,12 @@ def sentences(text: str) -> list[str]:
 
 
 def is_heading(step: str) -> bool:
-    """Some pages have a line such as "Cooking" between their steps. There is nothing to do in it."""
-    return len(step.split()) <= 3 and not re.search(r"[\d.!]", step)
+    """Some pages have a line such as "Cooking" or "How to make the cake:" between their steps. There is nothing to do in it."""
+    return len(step.split()) <= (9 if step.rstrip().endswith(":") else 3) and not re.search(r"[\d.!]", step)
+
 
 CHECKS = {
+    "translation": ("The translation has every line, number and unit", "Code"),
     "dish": ("The same dish is on at least 3 sites", "Code"),
     "quotes": ("Every quote is on the page and nothing is missing", "Code"),
     "numbers": ("Every number is in its quote", "Code"),
@@ -57,6 +61,12 @@ def problem(check: str, text: str, **more) -> dict:
 
 def _inside(small: str, large: str) -> bool:
     return plain(small).strip(" .-") in plain(large)
+
+
+def original(page: dict, quotes: list[str]) -> list[str]:
+    """The words of a recipe that was translated, for lines or steps of the translation."""
+    lines = page.get("original") or []
+    return list(dict.fromkeys(lines[n][1] for quote in quotes for n in _fitting(quote, [ours for ours, _ in lines])))
 
 
 def _fitting(quote: str, lines: list[str]) -> list[int]:
@@ -172,7 +182,7 @@ def _amount(fact, facts: Facts) -> tuple[float, str] | None:
     amount, sharing = read_amount(f"{fact.amount} {fact.unit or ''} {fact.name}"), _sharing(fact, facts)
     # "2 cups onions and carrots" is one amount for both together.
     together = len(sharing) > 1 and len({(f.amount, f.unit) for f in sharing}) == 1 and not re.search(r"\b(?:each|apiece)\b", fact.quote, re.I)
-    if amount and together and len(re.findall(NUMBER, plain(fact.quote))) == 1:
+    if amount and together and len(re.findall(NUMBER, plain(fact.quote))) <= 1:
         return round(amount[0] / len(sharing), 2), amount[1]
     return amount
 
@@ -193,11 +203,12 @@ def _groups(facts: Facts, page: dict) -> list[str]:
 
 
 # "Chill for 1 hour, or up to 8 hours": the timer shows the first one, and only that one has to pass before people can eat.
-AT_MOST = re.compile(r"\b(?:up to|or(?: even)?(?: as long as| for)?|(?:minutes?|hours?) to|maximum(?: of)?|max\.?|no more than|no longer than)\s*(?:about |around )?$")
+AT_MOST = re.compile(r"\b(?:up to|or(?: even)?(?: as long as| for)?|(?:minutes?|hours?) to|maximum(?: of)?|max\.?|no more than|no longer than|(?:and |or )?(?:preferably|ideally|even better)(?: for)?)\s*(?:about |around )?$")
 # "Serve it right away, or chill it for an hour" needs no waiting either.
 SOAKED = re.compile(r"\b(?:soak|marinat|rest(?:ed)?\b|press|chill|refrigerat|thaw)", re.I)
 ALONGSIDE = re.compile(r"\s*(?:while|meanwhile|in the meantime|at the same time)\b", re.I)
-NOT_NEEDED = re.compile(r"\b(?:alternatively|ahead|in advance|keeps?|will last|stays? fresh|right away|immediately|at once|recommend|best flavou?rs?|or (?:cover|refrigerat|chill|freez)\w*)\b", re.I)
+PER_WEIGHT = r"\W{0,2}\s*(?:per|/|an?|(?:for )?(?:each|every)) ?(?:pound|lb|kg|kilo|450|500)"  # "12 minutes per pound" is no timer.
+NOT_NEEDED = re.compile(rf"\b(?:{WISH}|alternatively|ahead|in advance|keeps?|will last|stays? fresh|right away|immediately|at once|recommend|best flavou?rs?|or (?:cover|refrigerate|chill|freeze))\b", re.I)
 
 
 def _is_longest(value: str, quote: str) -> bool:
@@ -214,10 +225,11 @@ def total_minutes(minutes: int | None, steps: list[dict]) -> int | None:
 
 
 def with_timers(minutes: int | None, cards: list[dict]) -> int | None:
-    """15 minutes on the worktop and 12 in the oven are more than the 20 minutes of the page. A card that starts with "While the wings cook" takes no extra time."""
+    """15 minutes on the worktop and 12 in the oven are more than the 20 minutes of the page. A card that starts with "While the wings cook" takes no extra time,
+    and neither does "eat it now, or chill it for an hour"."""
     if not minutes:
         return minutes
-    needed = sum(c["duration_seconds"] or 0 for c in cards if not ALONGSIDE.match(c["instruction"])) / 60
+    needed = sum(c["duration_seconds"] or 0 for c in cards if not ALONGSIDE.match(c["instruction"]) and not c.get("extra_time")) / 60
     return min(max(minutes, math.ceil(needed)), MOST_MINUTES)
 
 
@@ -232,6 +244,8 @@ def not_checked(results: dict) -> dict[str, str]:
     """Some checks need another page to compare with. Without one they did not pass, they never ran."""
     given, others = other_nutrition(results)
     found = {} if given or len(others) > 1 else {"nutrition": "No page with this dish gives its nutrition"}
+    if not results["base"]["page"].get("original"):
+        found["translation"] = "The recipe is already in English"
     if not results["base"]["page"]["minutes"] or sum(bool(p["minutes"]) for p in results["base"]["others"]) < 2:
         found["time"] = "Too few pages with this dish give a time to compare"
     return found
@@ -241,9 +255,16 @@ def clean_facts(facts: Facts, page: dict) -> dict:
     """The facts in the form the next steps use. Amounts, times and temperatures are read by code from the quotes."""
     ingredients = []
     for fact, group in zip(facts.ingredients, _groups(facts, page)):
-        amount = _amount(fact, facts)
+        amount, prep = _amount(fact, facts), fact.prep
+        if not amount and NO_NAME.fullmatch(fact.name.strip()) and len(facts.ingredients) > 1:
+            continue
+        if prep and re.match(r"[A-Z][a-z]", prep) and not re.match(r"I\b", prep):
+            prep = prep[0].lower() + prep[1:]
+        prep = british(prep) if prep else prep
+        if prep and "plus" in prep.lower():  # "Plus 2 tablespoons" is already in the amount.
+            prep = ", ".join(part.strip() for part in prep.split(",") if not re.match(r"\s*plus\s+[\d¼-¾⅐-⅞]", part, re.I)) or None
         ingredients.append({"name": fact.name.strip(), "amount": amount[0] if amount else None, "unit": amount[1] if amount else None,
-                            "prep": in_centimetres(fact.prep) if re.search(r"\d.*inch|\d\"", fact.prep or "") else fact.prep, "quote": fact.quote, "group": group,
+                            "prep": in_centimetres(prep) if re.search(r"inch|\d[\"”″]", prep or "") else prep, "quote": fact.quote, "group": group,
                             "unclear": bool(fact.amount) and not amount and not VAGUE.match(fact.quote)})
     steps, counters, scale = [], {"t": 0, "c": 0, "n": 0}, usual_scale("\n".join(f.quote for f in (*facts.ingredients, *facts.steps)))
 
@@ -257,7 +278,9 @@ def clean_facts(facts: Facts, page: dict) -> dict:
                 if mark == "t":
                     sentence = next((s for s in sentences(quote) if _inside(value, s)), quote)
                     result[-1]["longest"] = _is_longest(value, sentence)
-                    result[-1]["needed"] = not (result[-1]["longest"] or any(p.search(sentence) for p in (OTHER_WAY, OPTIONAL, NOT_NEEDED)))
+                    result[-1]["per_weight"] = bool(re.search(re.escape(plain(value)) + PER_WEIGHT, plain(quote)))
+                    result[-1]["needed"] = not (result[-1]["longest"] or result[-1]["per_weight"] or NOT_NEEDED.search(sentence)
+                                                or OTHER_WAY.search(re.sub(r"\bfreeze\b", "", sentence, flags=re.I) if (seconds or 0) <= 4 * 3600 else sentence))  # Beef is easier to cut after 30 minutes.
         return result
 
     def degrees(values: list[str], quote: str) -> list[dict]:
@@ -298,6 +321,11 @@ def clean_facts(facts: Facts, page: dict) -> dict:
     return {"ingredients": ingredients, "steps": steps, "servings": servings, "minutes": total_minutes(minutes, steps + waiting), "page_minutes": minutes}
 
 
+# "Toppings of choice" is no food.
+NO_NAME = re.compile(r"(?:(?:your|any|optional|assorted|desired|favou?rite|other|extra|additional) )*(?:toppings?|garnish(?:es)?|fixings|sides|mix-?ins|add-?ins|extras)"
+                     r"(?: (?:of (?:your )?choice|as desired|if desired))?", re.I)
+
+
 def slots_of(facts: dict) -> dict[str, dict]:
     return {slot["id"]: slot for fact in (*facts["steps"], *facts["ingredients"]) for kind in ("times", "temperatures", "others") for slot in fact.get(kind, [])}
 
@@ -317,6 +345,7 @@ def longest_copy(text: str, source: str) -> str:
 
 def card_problems(draft: CardsDraft, facts: dict) -> list[dict]:
     slots, found = slots_of(facts), []
+    foods = {word for i in facts["ingredients"] for word in tokens(i["name"])}
     step_of = {slot["id"]: number for number, step in enumerate(facts["steps"], 1) for slot in step["times"]}
     texts = [f"{card.title} {card.text} {card.done_when or ''}" for card in draft.cards]
     used = {name for text in texts for name in PLACEHOLDER.findall(text)}
@@ -331,7 +360,8 @@ def card_problems(draft: CardsDraft, facts: dict) -> list[dict]:
         for step in card.from_steps:
             if 1 <= step <= len(facts["steps"]):
                 copied = longest_copy(PLACEHOLDER.sub(" ", card.text), facts["steps"][step - 1]["quote"])
-                if len(copied.split()) >= LONGEST_COPY:
+                # Nobody can say "beans, tomatoes, avocado and cheese" in other words.
+                if len(copied.split()) >= LONGEST_COPY and sum(not set(tokens(word)) <= foods for word in copied.split()) >= LONGEST_COPY / 2:
                     found.append(problem("copy", f"Card {number} copies the page: '{copied}'", card=number))
     for name in sorted(slots.keys() - used):
         if name[0] != "n":
@@ -363,6 +393,8 @@ def fill_in(text: str, slots: dict[str, dict]) -> str:
     text = PLACEHOLDER.sub(lambda m: slots[m[1]]["label"] if m[1] in slots else "", text)
     text = re.sub(r"\b(?:0|([1-9]\d*))?\.(25|5|75)(?=[\s-](?:tea|table|cup|pinch))", lambda m: (m[1] or "") + QUARTERS[m[2]], text)
     text = re.sub(r"\b(\w{4,})(,? (?:of|about)) (?=[^,;]{0,12}\d)((?:[^.,;]|\.(?=\d)){1,20}) \1\b", r"\1\2 \3", text)  # "cubes of 2 cm cubes"
-    text = re.sub(r"\b(\d+) cm \(\1[- ]?cm\)", r"\1 cm", text)  # The page had inches and centimetres.
+    text = re.sub(r"(\d cm)(?: \((?:about |or )?[\d.x×– -]+-? ?cm\)| ?/ ?[\d.x×– -]+-? ?cm\b)", r"\1", text)  # The page had inches and centimetres.
+    text = re.sub(r"\b(per|each|every) (?:pound|lb)\b", r"\1 450 g", text)
+    text = re.sub(r"\b(\w{4,}) \1\b", r"\1", text)  # "2 cm thick thick"
     text = re.sub(r"\b(minutes?|seconds?|hours?|°C)(?:\s+(?:minutes?|seconds?|hours?|°C|degrees))+\b", r"\1", text)
-    return re.sub(r"\s+([.,;:])", r"\1", re.sub(r"\s+", " ", text)).strip()
+    return british(re.sub(r"\s+([.,;:])", r"\1", re.sub(r"\s+", " ", text)).strip())

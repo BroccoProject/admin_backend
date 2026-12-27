@@ -186,6 +186,46 @@ def grouped(page, lines: list[str]) -> list[tuple[str, str]]:
     return found if Counter(line for _, line in found if line) == Counter(lines) else [("", line) for line in lines]
 
 
+def with_groups(lines: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Some pages write "For the sauce:" into the list itself."""
+    result, group, own = [], None, None
+    for heading, line in lines:
+        if heading != group:
+            group, own = heading, None
+        if re.fullmatch(r"[^\d¼-¾⅐-⅞]{3,60}:", line) and len(line.split()) <= 8:
+            own = line.strip(" :")
+        else:
+            result.append((own or heading, line))
+    return result
+
+
+WAYS = {"grill": r"grill\w*|barbecue", "oven": r"oven(?:[- ]baked)?|bak\w+", "stove": r"stove ?-?top|pan[- ]?fr\w+|skillet", "air fryer": r"air ?-?fr\w+",
+        "slow cooker": r"slow cooker|crock ?-?pot", "pressure cooker": r"instant pot|pressure cooker", "microwave": r"microwave"}
+WAY = re.compile(r"(?P<before>for the |for |to |in the |in an? |on the )?(?:" + "|".join(f"(?P<w{n}>{words})" for n, words in enumerate(WAYS.values()))
+                 + r")(?P<after>(?: (?:method|instructions?|directions?|version|option|instead))*)\s*:\s*(?P<text>.*)", re.I | re.S)
+
+
+def one_way(steps: list[str]) -> list[str]:
+    """ "For the stove top: ... For the oven: ..." are two ways to cook one dish. The first one stays, because cards for both would cook it twice."""
+    first, result, skipping = None, [], False
+    for step in steps:
+        found = WAY.fullmatch(step.strip())
+        if found and (not found["text"] or found["before"] or found["after"]):
+            kind = next(n for n in range(len(WAYS)) if found[f"w{n}"])
+            first = kind if first is None else first
+            skipping = kind != first
+            if skipping and result and len(result[-1].split()) <= 2 and re.fullmatch(list(WAYS.values())[kind] + "|bake", result[-1].strip(" :"), re.I):
+                result.pop()  # The title of this way, such as "Bake".
+            if skipping and found["text"]:  # The whole way is in this one step.
+                skipping = False
+                continue
+        elif skipping and re.fullmatch(r"[^\d.!]{3,60}:", step.strip()):
+            skipping = False
+        if not skipping:
+            result.append(step)
+    return result
+
+
 def groups_in_text(text: str) -> dict[str, str]:
     """The same for pasted text. There a heading is a short line that ends with a colon."""
     heading, found = "", {}
@@ -209,10 +249,11 @@ def extract(html: str, url: str) -> dict:
         except Exception:
             return None
 
-    lines = without_copy(grouped(page, [line for line in map(tidy_line, get("ingredients") or []) if line]))
+    lines = with_groups(without_copy(grouped(page, [line for line in map(tidy_line, get("ingredients") or []) if line])))
     steps = [re.sub(r"\s+", " ", line).strip() for line in get("instructions_list") or []]
     if len(steps) == 1:  # Everything in one paragraph.
         steps = [s for s in re.split(r"(?<=[.!])\s+(?=[A-Z])", steps[0]) if s]
+    steps = one_way(steps)
     minutes = get("total_time")
     official = get("canonical_url") or ""  # Without additions such as ?load_all_comments=1.
     url = official if official.startswith("http") and site_of(official) == site_of(url) else url

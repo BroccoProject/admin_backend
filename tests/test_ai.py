@@ -126,6 +126,7 @@ async def test_connections_page(api):
     assert (await api.patch("/connections/ollama", json={"base_url": "ftp://x"})).status_code == 422
     assert (await api.patch("/settings", json={"text_service": "ollama"})).json()["text_service"] == "ollama"
     assert (await api.patch("/settings", json={"recipes_per_day": 0})).status_code == 422
+    assert (await api.patch("/settings", json={"recipes_per_day": 2000})).json()["recipes_per_day"] == 2000
     assert len((await api.get("/taxonomy")).json()["skills"]) == 10
 
 
