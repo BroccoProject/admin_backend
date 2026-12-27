@@ -1,9 +1,14 @@
 """Compares what AI wrote with the page. Only code, so the same input always gives the same result."""
 import re
+from collections import Counter
 
-from domain.recipes.amounts import VAGUE, DURATION, TEMPERATURE, in_centimetres, numbers, plain, read_amount, read_other, read_temperature, read_time
+from domain.recipes.amounts import (
+    DURATION, NO_SCALE, NUMBER, TEMPERATURE, VAGUE, in_centimetres, numbers, plain, read_amount, read_other, read_temperature, read_time, usual_scale,
+)
 from domain.recipes.matching import tokens
+from domain.recipes.models import MOST_MINUTES, MOST_PORTIONS
 from services.pipeline.forms import CardsDraft, Differences, Facts
+from services.pipeline.pages import groups_in_text, portions
 
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
 QUARTERS = {"25": "¼", "5": "½", "75": "¾"}
@@ -33,10 +38,9 @@ CHECKS = {
     "quotes": ("Every quote is on the page and nothing is missing", "Code"),
     "numbers": ("Every number is in its quote", "Code"),
     "time": ("The time is close to the other recipes", "Code"),
-    "weight": ("Weights are without bones and liquid", "Code"),
-    "safety": ("Meat and fish reach a safe temperature", "Code"),
+    "safety": ("A card cooks all raw meat, fish and eggs until they are safe", "Code"),
     "match": ("Every ingredient name is known", "Code"),
-    "nutrition": ("Nutrition fits the page's own numbers", "Code and AI"),
+    "nutrition": ("Nutrition fits the page or the other sites", "Code and AI"),
     "unlisted": ("The steps use nothing that is not listed", "Code and AI"),
     "estimate": ("You confirmed what AI estimated", "AI, then you"),
     "cards": ("Every time, temperature and ingredient is on a card", "Code"),
@@ -54,10 +58,13 @@ def _inside(small: str, large: str) -> bool:
     return plain(small).strip(" .-") in plain(large)
 
 
+TURNED = re.compile(r"\b(?:turn|rotat|flip|angle)\w*[^.;]{0,30}?\d+ ?(?:°|degrees?)(?! ?[cf]\b)")  # "Turn the pan 180 degrees."
+
+
 def _time_numbers(quote: str) -> set[float]:
     """Numbers in a quote that are a time or a temperature."""
-    text = plain(quote)
-    found = [n for a, b, _ in DURATION.findall(text) + TEMPERATURE.findall(text) for n in (a, b) if n]
+    text = TURNED.sub(" ", plain(quote))
+    found = [n for a, b, *_ in DURATION.findall(text) + TEMPERATURE.findall(text) + NO_SCALE.findall(text) for n in (a, b) if n]
     return {value for n in found for value in numbers(n)}
 
 
@@ -76,14 +83,15 @@ def fact_problems(facts: Facts, text: str, page: dict) -> list[dict]:
     found = []
     for kind, entries in (("ingredient", facts.ingredients), ("step", facts.steps)):
         found += [problem("quotes", f"This {kind} is not on the page: '{e.quote[:80]}'") for e in entries if not _inside(e.quote, text)]
-    for line in page.get("ingredients", []):
-        if not any(_inside(f.quote, line) or _inside(line, f.quote) for f in facts.ingredients):
-            found.append(problem("quotes", f"This ingredient was left out: '{line[:80]}'"))
+    for line, count in Counter(page.get("ingredients", [])).items():
+        copied = sum(_inside(f.quote, line) or _inside(line, f.quote) for f in facts.ingredients)
+        if copied < count:
+            found.append(problem("quotes", f"This ingredient was left out: '{line[:80]}'" + (f". The page has this line {count} times" if copied else "")))
     for number, line in enumerate(page.get("steps", []), 1):
         if not is_heading(line) and not any(_inside(f.quote, line) or _inside(line, f.quote) for f in facts.steps):
             found.append(problem("quotes", f"Step {number} of the page was left out"))
     for fact in facts.ingredients:
-        if fact.amount and not numbers(fact.amount) <= numbers(fact.quote):
+        if fact.amount and not numbers(fact.amount) <= numbers(fact.quote) and _needs_ai(fact, facts):
             found.append(problem("numbers", f"'{fact.amount} {fact.unit or ''} {fact.name}' does not fit '{fact.quote[:60]}'"))
     for number, fact in enumerate(facts.steps, 1):
         values = [*fact.times, *fact.temperatures, *fact.other_numbers]
@@ -96,17 +104,73 @@ def fact_problems(facts: Facts, text: str, page: dict) -> list[dict]:
     return found
 
 
+def _sharing(fact, facts: Facts) -> list:
+    """The foods of one line, such as "1 onion and 2 carrots". A line that the page has twice shares nothing."""
+    return list({f.name.lower(): f for f in facts.ingredients if f.quote == fact.quote}.values())
+
+
+def _needs_ai(fact, facts: Facts) -> bool:
+    """Code reads the amount from the line itself. Only a line with two foods, or one that code cannot read, needs what AI says."""
+    return len(_sharing(fact, facts)) > 1 or read_amount(fact.quote) is None
+
+
+def _amount(fact, facts: Facts) -> tuple[float, str] | None:
+    if not _needs_ai(fact, facts):
+        return read_amount(fact.quote)
+    if not fact.amount or not numbers(fact.amount) <= numbers(fact.quote):
+        return None
+    amount, sharing = read_amount(f"{fact.amount} {fact.unit or ''} {fact.name}"), _sharing(fact, facts)
+    # "2 cups onions and carrots" is one amount for both together.
+    together = len(sharing) > 1 and len({(f.amount, f.unit) for f in sharing}) == 1 and not re.search(r"\b(?:each|apiece)\b", fact.quote, re.I)
+    if amount and together and len(re.findall(NUMBER, plain(fact.quote))) == 1:
+        return round(amount[0] / len(sharing), 2), amount[1]
+    return amount
+
+
+def _groups(facts: Facts, page: dict) -> list[str]:
+    """The heading above the line of every fact. The second fact with the same words belongs to the second line."""
+    if "text" in page:
+        lines = list(groups_in_text(page["text"]).items())
+    else:
+        lines = list(zip(page.get("ingredients", []), page.get("groups") or []))
+    seen, result = Counter(), []
+    for fact in facts.ingredients:
+        fitting = [heading for line, heading in lines if _inside(fact.quote, line) or _inside(line, fact.quote)]
+        number = seen[fact.name, fact.quote]
+        seen[fact.name, fact.quote] += 1
+        result.append(fitting[min(number, len(fitting) - 1)] if fitting else "")
+    return result
+
+
+# "Chill for 1 hour, or up to 8 hours": the timer shows the first one, and only that one has to pass before people can eat.
+AT_MOST = re.compile(r"\b(?:up to|or(?: even)?(?: as long as| for)?|(?:minutes?|hours?) to|maximum(?: of)?|max\.?|no more than|no longer than)\s*(?:about |around )?$")
+# "Serve it right away, or chill it for an hour" needs no waiting either.
+SOAKED = re.compile(r"\b(?:soak|marinat|rest(?:ed)?\b|press|chill|refrigerat|thaw)", re.I)
+NOT_NEEDED = re.compile(r"\b(?:alternatively|ahead|in advance|keeps?|will last|stays? fresh|right away|immediately|at once|recommend|best flavou?rs?|or (?:cover|refrigerat|chill|freez)\w*)\b", re.I)
+
+
+def _is_longest(value: str, quote: str) -> bool:
+    before = plain(quote).split(plain(value))[0]
+    return before != plain(quote) and bool(AT_MOST.search(before)) or bool(re.match(r"up to\b", plain(value)))
+
+
+def total_minutes(minutes: int | None, steps: list[dict]) -> int | None:
+    """Many pages leave out how long the food has to wait. A step that takes longer than the whole recipe was not counted."""
+    if not minutes:
+        return minutes
+    left_out = [slot["value"] / 60 for step in steps for slot in step["times"] if slot["needed"] and slot["value"] / 60 > minutes]
+    return min(round(minutes + sum(left_out)), MOST_MINUTES)
+
+
 def clean_facts(facts: Facts, page: dict) -> dict:
     """The facts in the form the next steps use. Amounts, times and temperatures are read by code from the quotes."""
-    quotes = [f.quote for f in facts.ingredients]
     ingredients = []
-    for fact in facts.ingredients:
-        shared = quotes.count(fact.quote) > 1
-        amount = None if shared and not fact.amount else read_amount(fact.quote)
-        amount = amount or (read_amount(f"{fact.amount} {fact.unit or ''} {fact.name}") if fact.amount else None)
+    for fact, group in zip(facts.ingredients, _groups(facts, page)):
+        amount = _amount(fact, facts)
         ingredients.append({"name": fact.name.strip(), "amount": amount[0] if amount else None, "unit": amount[1] if amount else None,
-                            "prep": in_centimetres(fact.prep) if re.search(r"\d.*inch|\d\"", fact.prep or "") else fact.prep, "quote": fact.quote, "unclear": bool(fact.amount) and not amount and not VAGUE.match(fact.quote)})
-    steps, counters = [], {"t": 0, "c": 0, "n": 0}
+                            "prep": in_centimetres(fact.prep) if re.search(r"\d.*inch|\d\"", fact.prep or "") else fact.prep, "quote": fact.quote, "group": group,
+                            "unclear": bool(fact.amount) and not amount and not VAGUE.match(fact.quote)})
+    steps, counters, scale = [], {"t": 0, "c": 0, "n": 0}, usual_scale("\n".join(f.quote for f in (*facts.ingredients, *facts.steps)))
 
     def slots(mark: str, values: list[str], read, quote: str) -> list[dict]:
         result = []
@@ -115,7 +179,23 @@ def clean_facts(facts: Facts, page: dict) -> dict:
                 counters[mark] += 1
                 seconds, label = known if isinstance(known, tuple) else (None, known)
                 result.append({"id": f"{mark}{counters[mark]}", "value": seconds, "label": label})
+                if mark == "t":
+                    sentence = next((s for s in sentences(quote) if _inside(value, s)), quote)
+                    result[-1]["longest"] = _is_longest(value, sentence)
+                    result[-1]["needed"] = not (result[-1]["longest"] or any(p.search(sentence) for p in (OTHER_WAY, OPTIONAL, NOT_NEEDED)))
         return result
+
+    def degrees(values: list[str], quote: str) -> list[dict]:
+        """350 °F (175 °C) is one temperature, and the page's own Celsius is better than ours. AI often copies both."""
+        quote, kept = TURNED.sub(" ", plain(quote)), []
+        for value in values:
+            known, own = read_temperature(value, scale), re.search(r"\d\s*(?:°|degrees?)?\s*c(?:elsius)?\b", plain(value))
+            same = known and next((i for i, (_, other, _) in enumerate(kept) if abs(other - known[0]) <= 6), None)
+            if known and same is None:
+                kept.append((value, known[0], bool(own)))
+            elif known and own and not kept[same][2]:
+                kept[same] = (value, known[0], True)
+        return slots("c", [value for value, _, _ in kept], lambda value: read_temperature(value, scale), quote)
 
     for fact in facts.steps:
         cue = fact.done_when
@@ -123,20 +203,28 @@ def clean_facts(facts: Facts, page: dict) -> dict:
             words = set(tokens(cue))
             cue = cue if len(words & set(tokens(fact.quote))) >= 0.6 * len(words) else None
         steps.append({"action": fact.action, "quote": fact.quote, "done_when": cue,
-                      "times": slots("t", fact.times, read_time, fact.quote), "temperatures": slots("c", fact.temperatures, read_temperature, fact.quote),
+                      "times": slots("t", fact.times, read_time, fact.quote), "temperatures": degrees(fact.temperatures, fact.quote),
                       "others": slots("n", fact.other_numbers, read_other, fact.quote)})
 
-    def value(given, fact) -> int | None:
+    for ingredient in ingredients:  # "115 g dry noodles, soaked for 1 hour" is on no step, but the cards and the total time need it.
+        if SOAKED.search(ingredient["quote"]):
+            waits = slots("t", [m[0] for m in DURATION.finditer(plain(ingredient["quote"]))], read_time, ingredient["quote"])
+            ingredient["times"] = [slot for slot in waits if slot["needed"]]
+    waiting = [{"times": i["times"]} for i in ingredients if i.get("times")]
+
+    def value(given, fact, most: int) -> int | None:
         if given:
             return given
-        return round(fact.value) if fact.value and fact.quote and _inside(fact.quote, page.get("text", "")) else None
+        return round(fact.value) if fact.value and fact.quote and _inside(fact.quote, page.get("text", "")) and 1 <= fact.value <= most else None
 
-    return {"ingredients": ingredients, "steps": steps, "servings": value(page["servings"], facts.servings),
-            "minutes": value(page["minutes"], facts.total_minutes)}
+    servings, minutes = value(page["servings"], facts.servings, MOST_PORTIONS), value(page["minutes"], facts.total_minutes, MOST_MINUTES)
+    if servings and "text" in page and portions(re.sub(r"^\D+", "", facts.servings.quote or "")) is None:  # "Makes 750 g"
+        servings = None
+    return {"ingredients": ingredients, "steps": steps, "servings": servings, "minutes": total_minutes(minutes, steps + waiting), "page_minutes": minutes}
 
 
 def slots_of(facts: dict) -> dict[str, dict]:
-    return {slot["id"]: slot for step in facts["steps"] for kind in ("times", "temperatures", "others") for slot in step[kind]}
+    return {slot["id"]: slot for fact in (*facts["steps"], *facts["ingredients"]) for kind in ("times", "temperatures", "others") for slot in fact.get(kind, [])}
 
 
 def longest_copy(text: str, source: str) -> str:
@@ -154,25 +242,29 @@ def longest_copy(text: str, source: str) -> str:
 
 def card_problems(draft: CardsDraft, facts: dict) -> list[dict]:
     slots, found = slots_of(facts), []
+    step_of = {slot["id"]: number for number, step in enumerate(facts["steps"], 1) for slot in step["times"]}
     texts = [f"{card.title} {card.text} {card.done_when or ''}" for card in draft.cards]
     used = {name for text in texts for name in PLACEHOLDER.findall(text)}
     for number, (card, text) in enumerate(zip(draft.cards, texts), 1):
         if unknown := set(PLACEHOLDER.findall(text)) - slots.keys():
-            found.append(problem("cards", f"Card {number} uses {{{sorted(unknown)[0]}}}, which does not exist"))
+            found.append(problem("cards", f"Card {number} uses {{{sorted(unknown)[0]}}}, which does not exist", card=number))
+        for name in sorted(set(PLACEHOLDER.findall(text)) & step_of.keys()):
+            if card.from_steps and step_of[name] not in card.from_steps:
+                found.append(problem("cards", f"Card {number} has a time that belongs to step {step_of[name]} of the page: {slots[name]['label']}", card=number))
         if typed := numbers(PLACEHOLDER.sub(" ", text)):
-            found.append(problem("cards", f"Card {number} has a typed number: {min(typed):g}"))
+            found.append(problem("cards", f"Card {number} has a typed number: {min(typed):g}", card=number))
         for step in card.from_steps:
             if 1 <= step <= len(facts["steps"]):
                 copied = longest_copy(PLACEHOLDER.sub(" ", card.text), facts["steps"][step - 1]["quote"])
                 if len(copied.split()) >= LONGEST_COPY:
-                    found.append(problem("copy", f"Card {number} copies the page: '{copied}'"))
+                    found.append(problem("copy", f"Card {number} copies the page: '{copied}'", card=number))
     for name in sorted(slots.keys() - used):
         if name[0] != "n":
             found.append(problem("cards", f"No card has {{{name}}} ({slots[name]['label']})"))
     listed = {i for card in draft.cards for i in card.ingredients}
     for index, item in enumerate(facts["ingredients"], 1):
         if index not in listed:
-            found.append(problem("cards", f"No card uses ingredient {index} ({item['name']})"))
+            found.append(problem("cards", f"No card uses ingredient {index} ({item['name']})", unused=True))
     covered = {i for card in draft.cards for i in card.from_steps}
     for index in range(1, len(facts["steps"]) + 1):
         if index not in covered and not is_heading(facts["steps"][index - 1]["quote"]):
@@ -187,7 +279,7 @@ def real_differences(answer: Differences, ingredients: str, steps: str) -> list[
         sentence = d.page_sentence
         proven = len(sentence.split()) >= 3 and (_inside(sentence, steps) or _inside(sentence, ingredients))
         if proven and not OPTIONAL.search(sentence) and not SERVING.search(sentence):
-            found.setdefault((d.card, plain(sentence)), problem("compare", f"Card {d.card}: {d.problem}"))
+            found.setdefault((d.card, plain(sentence)), problem("compare", f"Card {d.card}: {d.problem}", card=d.card))
     return list(found.values())[:5]
 
 
@@ -195,6 +287,7 @@ def fill_in(text: str, slots: dict[str, dict]) -> str:
     """Replace the placeholders. This is the only way a number gets into a card."""
     text = PLACEHOLDER.sub(lambda m: slots[m[1]]["label"] if m[1] in slots else "", text)
     text = re.sub(r"\b(?:0|([1-9]\d*))?\.(25|5|75)(?=[\s-](?:tea|table|cup|pinch))", lambda m: (m[1] or "") + QUARTERS[m[2]], text)
-    text = re.sub(r"\b(\w{4,}) of (?=[^,;]{0,12}\d)((?:[^.,;]|\.(?=\d)){1,20}) \1\b", r"\1 of \2", text)  # "cubes of 2 cm cubes"
+    text = re.sub(r"\b(\w{4,})(,? (?:of|about)) (?=[^,;]{0,12}\d)((?:[^.,;]|\.(?=\d)){1,20}) \1\b", r"\1\2 \3", text)  # "cubes of 2 cm cubes"
+    text = re.sub(r"\b(\d+) cm \(\1[- ]?cm\)", r"\1 cm", text)  # The page had inches and centimetres.
     text = re.sub(r"\b(minutes?|seconds?|hours?|°C)(?:\s+(?:minutes?|seconds?|hours?|°C|degrees))+\b", r"\1", text)
     return re.sub(r"\s+([.,;:])", r"\1", re.sub(r"\s+", " ", text)).strip()

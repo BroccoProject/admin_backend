@@ -2,8 +2,9 @@
 import re
 from dataclasses import dataclass, field
 
+from domain.recipes.card_amounts import Food as Measured, convert
 from domain.recipes.units import to_grams
-from domain.taxonomy import METHODS, OCCASIONS, OPTIONS
+from domain.taxonomy import ALLERGENS, METHODS, OCCASIONS, OPTIONS
 
 HIGH_PROTEIN_GRAMS = 30
 HIGH_PROTEIN_SHARE = 0.20  # of the energy, so a huge fatty meal does not count
@@ -108,9 +109,25 @@ def calculate(foods: list[Food], servings: int | None, minutes: int | None, meth
     )
 
 
+def contains(allergens: list[str]) -> str:
+    return f"contains {', '.join(ALLERGENS.get(a, a).lower() for a in allergens)}" if allergens else "no allergens"
+
+
+def overused(recipe) -> list[str]:
+    """Ingredients of which the cards together need more than the list has. A little more can come from rounding."""
+    listed, found = {line.ingredient_id: line for line in recipe.ingredients}, []
+    for key, line in listed.items():
+        food = Measured([], *(float(value or 0) or None for value in (line.ingredient.grams_per_piece, line.ingredient.grams_per_ml)))
+        parts = [(float(row.amount), row.unit) for step in recipe.steps for row in step.ingredients if row.ingredient_id == key and row.amount and row.unit]
+        used = [convert(part, line.unit, food) for part in parts] if line.amount and line.unit else []
+        if used and None not in used and sum(used) > 1.06 * float(line.amount):
+            found.append(f"The steps use {sum(used):g} {line.unit} {line.ingredient.name}, but the list has {float(line.amount):g} {line.unit}")
+    return found
+
+
 def publish_checks(recipe, foods: list[Food], problems: list[str], used: set[str]) -> list[dict]:
     """What has to be right before people see the recipe. "used" holds the names of ingredients that a step mentions."""
-    unconfirmed = [f"{f.name} ({float(f.kcal):.0f} kcal and {float(f.protein_g):.0f} g protein in 100 g)" if f.has_values else f.name
+    unconfirmed = [f"{f.name} ({float(f.kcal):.0f} kcal and {float(f.protein_g):.0f} g protein in 100 g, {contains(f.allergens)})" if f.has_values else f.name
                    for f in foods if not f.confirmed]
     unused = [f.name for f in foods if f.name not in used]
     own_photo = (recipe.image_url or "").startswith("/media/") and not recipe.image_source_url
@@ -126,6 +143,7 @@ def publish_checks(recipe, foods: list[Food], problems: list[str], used: set[str
         ("nutrition", "Nutrition can be calculated", "; ".join(problems)),
         ("confirmed", "All ingredients are confirmed", f"Not confirmed: {', '.join(unconfirmed)}" if unconfirmed else ""),
         ("used", "Every ingredient is used in a step", f"Not used: {', '.join(unused)}" if unused else ""),
+        ("amounts", "The steps use no more than the list has", "; ".join(overused(recipe))),
         ("photo", "There is a thumbnail with its source",
          "No thumbnail" if not recipe.image_url else "" if own_photo or (recipe.image_credit and recipe.image_license) else
          "The thumbnail needs a credit and a licence"),

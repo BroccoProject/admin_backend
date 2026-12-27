@@ -1,8 +1,8 @@
 import pytest
 
-from domain.recipes.amounts import in_centimetres, numbers, piece_weight, read_amount, read_other, read_temperature, read_time
+from domain.recipes.amounts import in_centimetres, numbers, piece_weight, read_amount, read_other, read_temperature, read_time, usual_scale
 from domain.recipes.matching import Names, dish_words, same_name, without_amount
-from domain.recipes.safety import add_cue, mentions, rule_for
+from domain.recipes.safety import add_cue, cooking_cards, mentions, raise_low, rule_for, stays_raw
 
 
 @pytest.mark.parametrize("line, expected", [
@@ -34,9 +34,17 @@ def test_times(text, expected):
 @pytest.mark.parametrize("text, expected", [
     ("400°F", (200, "200 °C")), ("180C/160C fan/gas 4", (180, "180 °C")), ("350 degrees F (175 degrees C)", (175, "175 °C")),
     ("165 F", (74, "74 °C")), ("medium heat", None), ("gas mark 6", (205, "200 °C")),
+    ("350ºF", (180, "180 °C")), ("350˚F", (180, "180 °C")), ("350-375°F", (180, "180 °C")),
+    ("350 degrees", (180, "180 °C")), ("180 degrees", (180, "180 °C")), ("400°", (200, "200 °C")), ("90 degrees", None),
 ])
 def test_temperatures(text, expected):
     assert read_temperature(text) == expected
+
+
+def test_the_page_says_which_degrees_it_means():
+    assert usual_scale("Bake at 350°F. It is done at 165 degrees.") == "f" and usual_scale("Bake at 180°C.") == "c"
+    assert usual_scale("2 cups flour") == "f" and usual_scale("200 g flour") is None
+    assert read_temperature("165 degrees", "f") == (74, "74 °C") and read_temperature("165 degrees", "c") == (165, "165 °C")
 
 
 def test_other_numbers():
@@ -85,6 +93,37 @@ def test_safe_temperatures():
     assert add_cue("It has 75 °C inside.", 74, "Safe.") == "It has 75 °C inside."
     assert add_cue("Both sides are golden. It has 59 °C inside.", 63, "Safe.") == "Both sides are golden. Safe."
     assert add_cue("It reaches 59 °C.", 63, "Safe.") == "Safe."
+
+
+@pytest.mark.parametrize("name, group, line, degrees", [
+    ("salami", "meat", "", None), ("prosciutto", "meat", "", None), ("bacon", "meat", "", None), ("crab meat", "seafood", "", None), ("cooked chicken", "poultry", "", None),
+    ("turkey breast", "poultry", "8 oz deli turkey breast", None), ("hamburger patties", "meat", "4 hamburger patties", 71), ("chorizo", "meat", "1 lb raw chorizo", 71),
+    ("chorizo", "meat", "100 g cured chorizo", None), ("breaded chicken strips", "poultry", "1 bag uncooked chicken strips", 74), ("chicken breast", "poultry", "1 lb chicken (or cooked chicken)", 74),
+])
+def test_only_raw_food_needs_a_temperature(name, group, line, degrees):
+    assert (rule_for(name, group, line) or (None,))[0] == degrees
+
+
+def test_what_must_not_stay_raw():
+    assert stays_raw("salmon", "fish") and not stays_raw("prawns", "seafood", "1 lb shrimp, cooked and peeled") and not stays_raw("chorizo", "meat")
+    assert raise_low("Bake until the middle is between 70 °C and 72 °C.", 74) == "Bake until the middle is 74 °C."
+    assert raise_low("Bake at 180 °C until it has 70–72 °C.", 74) == "Bake at 180 °C until it has 74 °C." and raise_low("Bake it to 75 °C.", 74) == "Bake it to 75 °C."
+
+
+def test_meat_is_cooked_where_it_is_hot_and_not_where_it_is_mixed():
+    def chosen(*texts, using, timed=(), name=""):
+        cards = [{"title": "", "instruction": text, "duration_seconds": 600 if n in timed else None} for n, text in enumerate(texts)]
+        return [cards.index(c) for c in cooking_cards(cards, using, name)]
+    # Turkey meatloaf: the loaf has another name than the turkey. The topping is made last, and nothing in it is raw.
+    assert chosen("Cook the onion. Mix it with the turkey.", "Press it into a loaf pan.", "Bake the loaf.", "Take it out of the oven and let it rest.", using=[0], timed=(2, 3)) == [2]
+    assert chosen("Mix the beef with the egg.", "Brown the meatballs.", "Boil the pasta.", "Simmer the meatballs in the sauce.", using=[0]) == [1, 3]
+    assert chosen("Marinate the pork.", "Preheat the grill.", "Grill for 5 minutes a side.", using=[0], timed=(0, 2)) == [2]
+    assert chosen("Sear the chicken.", "While the chicken cooks, slice the peppers.", "Once the chicken is ready, cut it.", using=[0, 1, 2], timed=(0,)) == [0]
+    assert chosen("Brown the beef.", "Spoon the beef into the shells. You can eat them like this, or bake them first.", using=[0, 1]) == [0]
+    assert chosen("Mash the beef by hand.", "Fry the beef mixture.", "Spread the mash over the filling and bake.", using=[0, 1], timed=(1, 2)) == [1]
+    assert chosen("Fry the salmon.", "Take the salmon out of the pan. Melt the butter.", "Stir in the garlic.", using=[0, 1], timed=(0, 1), name="salmon fish") == [0]
+    assert chosen("Fry the chicken, then move the chicken to a plate.", "Take the onion out of the pan and fry the chicken.", using=[0, 1], name="chicken breast") == [0, 1]
+    assert chosen("Slice the salmon.", "Put it on the rice. Chill it.", using=[0, 1], timed=(1,)) == []
 
 
 def test_a_card_about_garlic_is_not_about_pork_chops():

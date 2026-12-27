@@ -178,6 +178,7 @@ class ImportService:
             made = cards[index] if same_length else next((c for c in cards if c["title"] == step.title), {"quotes": []})
             changed = made.get("instruction") != step.instruction or made.get("done_when") != step.done_when
             return {"title": step.title, "instruction": step.instruction, "done_when": step.done_when, "duration_seconds": step.duration_seconds,
+                    "ingredients": [{"name": known[i.ingredient_id].name, "amount": i.amount, "unit": i.unit} for i in step.ingredients],
                     "quotes": made["quotes"], "done_from": None if changed else made["done_from"], "changed": changed}
 
         def ingredient(line) -> dict:
@@ -191,8 +192,9 @@ class ImportService:
         for p in item.problems:
             if not p["solved"]:
                 open_by_check.setdefault(p["check"], []).append(p["text"])
+        page_minutes = results["check"]["facts"].get("page_minutes")
         return {
-            "id": item.id, "recipe": recipe, "problems": [{**p, "fixable": p["check"] in FIXABLE} for p in item.problems],
+            "id": item.id, "recipe": recipe, "page_minutes": page_minutes if page_minutes != results["check"]["facts"]["minutes"] else None, "problems": [{**p, "fixable": p["check"] in FIXABLE} for p in item.problems],
             "base": {k: results["base"]["page"].get(k) for k in ("url", "site", "title", "kcal", "protein")}, "others": results["base"]["others"],
             "cards": [card(i, s) for i, s in enumerate(data.steps)], "ingredients": [ingredient(line) for line in data.ingredients],
             "photos": results["photos"]["candidates"],
@@ -204,6 +206,10 @@ class ImportService:
         item = await self._item(item_id)
         items = [item]
         for problem in item.problems:
+            if problem["key"] == key and not problem["solved"] and problem.get("piece"):  # From now on every recipe can count this food in pieces.
+                food = await self.db.get(Ingredient, UUID(problem["ingredient_id"]))
+                if food and not food.grams_per_piece:
+                    await IngredientService(self.db).save(food.id, {"name": food.name, "aliases": food.aliases, "grams_per_piece": problem["piece"]})
             if problem["key"] == key and not problem["solved"] and problem.get("alias"):
                 await IngredientService(self.db).add_alias(UUID(problem["ingredient_id"]), problem["alias"])
                 # The answer is the same for every recipe that has this question.
@@ -290,7 +296,9 @@ class ImportService:
     async def fix(self, item_id: UUID) -> None:
         """AI corrects all open problems in the text of the cards at once."""
         item = await self._item(item_id)
+        checks = (await self.recipes.detail(item.recipe_id))["checks"]
         texts = [f"- {p['text']}" for p in item.problems if not p["solved"] and p["check"] in FIXABLE]
+        texts += [f"- {c['problem']}. Every ingredient has to be on a card" for c in checks if c["key"] == "used" and not c["ok"]]
         if not texts:
             raise InvalidInputError("There is nothing here that AI can fix.")
         await self.change(item_id, "\n".join(["Correct these mistakes and leave everything else as it is:", *texts]))

@@ -20,6 +20,7 @@ TWO_AMOUNTS = re.compile(rf"({NUMBER})\s*({UNIT})\b\.?\s*(?:plus|\+|and|&)\s*({N
 
 def plain(text: str) -> str:
     """Lower case, normal spaces and dashes, and fractions written as 1/2."""
+    text = re.sub(r"[º˚∘]", "°", text)  # They only look like the sign for degrees.
     text = re.sub(r"(\d)([¼-¾⅐-⅞])", r"\1 \2", text)
     text = unicodedata.normalize("NFKC", text).lower().replace("⁄", "/")
     text = re.sub(r"[‐-―−]", "-", text)
@@ -180,13 +181,26 @@ def _range_text(low: float, high: float) -> str:
     return f"{first} to {last}"
 
 
-TEMPERATURE = re.compile(rf"({NUMBER})(?:\s*(?:-|to)\s*({NUMBER}))?\s*(?:°|º|degrees?|deg)?\s*(c|f|celsius|fahrenheit)\b", re.I)
+TEMPERATURE = re.compile(rf"({NUMBER})(?:\s*°?\s*(?:-|to)\s*({NUMBER}))?\s*(?:°|degrees?|deg)?\s*(c|f|celsius|fahrenheit)\b", re.I)
+# "350 degrees" does not say which degrees. Below 100 it is mostly "turn it 90 degrees".
+NO_SCALE = re.compile(r"(?<![\d.])(\d{3})(?:\s*°?\s*(?:-|to)\s*(\d{3}))?\s*(?:°|degrees?\b|deg\b)(?!\s*(?:c|f|celsius|fahrenheit|angle|fan)\b)", re.I)
 
 
-def read_temperature(text: str) -> tuple[int, str] | None:
-    """Degrees Celsius and the text to show."""
+def usual_scale(text: str) -> str | None:
+    """Which degrees a page means when it does not say it: the ones it names somewhere else, or those of its other units."""
+    text = plain(text)
+    named = {mark[0] for _, _, mark in TEMPERATURE.findall(text)}
+    if len(named) == 1:
+        return named.pop()
+    return "f" if re.search(r"\d\s*(?:cups?|oz|ounces?|lbs?|pounds?|inch(?:es)?)\b", text) else None
+
+
+def read_temperature(text: str, scale: str | None = None) -> tuple[int, str] | None:
+    """Degrees Celsius and the text to show. "scale" is what a number without C or F means."""
     text = plain(text)
     found = [(number(a), m) for a, _, m in TEMPERATURE.findall(text)]
+    if not found and (bare := NO_SCALE.search(text) or re.fullmatch(r"(\d{3})(?:-\d{3})?", text)):
+        found = [(float(bare[1]), scale or ("f" if float(bare[1]) >= 250 else "c"))]
     if not found:
         gas = re.search(rf"gas mark ({NUMBER})", text)
         return (round(121 + 14 * number(gas[1])), f"{round((121 + 14 * number(gas[1])) / 10) * 10} °C") if gas else None

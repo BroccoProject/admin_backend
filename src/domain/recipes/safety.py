@@ -4,7 +4,7 @@ import re
 from domain.recipes.amounts import plain, read_temperature
 from domain.recipes.matching import tokens
 
-MINCED = ("mince", "sausage", "burger", "meatball")
+MINCED = ("mince", "ground", "sausage", "burger", "meatball", "bratwurst", "chorizo")
 # Food group, words in the name, degrees, and what to check when it is whole or cut into pieces.
 RULES = (
     ("poultry", MINCED, 74, "74 °C inside, with no pink left.", None),
@@ -14,14 +14,17 @@ RULES = (
     ("fish", (), 63, "not see-through any more, and easy to pull apart with a fork.", None),
     ("seafood", (), 63, "firm, and not see-through any more.", None),
 )
-READY_TO_EAT = ("smoked", "canned", "ham", "chorizo", "anchov", "tuna can", "stock", "cooked")
+# Cooked or cured in the shop. Bacon is cured too, and everybody sees when it is crisp.
+READY_TO_EAT = re.compile(r"\b(?:smoked|canned|tinned|(?:pre-?)?cooked|rotisserie|deli|leftover|pickled|cured|dried|spanish|jerky|ham|prosciutto|salami|pepperoni|mortadella"
+                          r"|bresaola|pastrami|corned beef|bacon|pancetta|guanciale|lardons?|hot dogs?|frankfurters?|kielbasa|crab (?:meat|sticks?)|surimi|anchov(?:y|ies)"
+                          r"|sardines?|lox|roe|caviar|stock|broth|gelatine?)\b")
 IN_PIECES = re.compile(r"\b(?:strips?|diced|cubed?|cubes|chunks|sliced|slices|thinly|bite[- ]sized?|(?:cut|chopped) into)\b", re.I)
 
 
 def rule_for(name: str, group: str | None, line: str = "") -> tuple[int, str] | None:
     """What makes this ingredient safe, or None when it does not have to be cooked. "line" is how the page lists it."""
     name = name.lower()
-    if any(word in name for word in READY_TO_EAT):
+    if READY_TO_EAT.search(name) or READY_TO_EAT.search(re.split(r",|\(|\bor\b", plain(line))[0]):
         return None
     for rule_group, words, degrees, whole, pieces in RULES:
         if group == rule_group and (not words or any(word in name for word in words)):
@@ -35,10 +38,60 @@ def inside(text: str | None) -> int | None:
     return known[0] if known and 40 <= known[0] <= 100 else None
 
 
+def stays_raw(name: str, group: str | None, line: str = "") -> bool:
+    """Must somebody look at it when no card cooks it? Not for "shrimp, cooked and peeled", and chorizo is often sold ready to eat."""
+    return bool(rule_for(name, group, line)) and not re.search(r"cooked|chorizo", f"{name} {line}", re.I)
+
+
+def raise_low(text: str, degrees: int) -> str:
+    """Lower temperatures from the page are replaced, also "between 70 °C and 72 °C"."""
+    def higher(match: re.Match) -> str:
+        return match[0] if int(match[2] or match[1]) >= degrees or int(match[1]) < 40 else f"{degrees} °C"
+    return re.sub(r"(?:between )?\b(\d+)(?: °C)?(?:\s*(?:–|-|to|and)\s*(\d+))? °C", higher, text)
+
+
+HEATS = re.compile(r"\b(?:heat|boil|bake|fry|simmer|toast|grill|roast|microwave|cook|saut[ée]|melt|sear|brown(?! (?:sugar|rice|bread))|broil|poach|steam|barbecue)(?:ing|s)?\b"
+                   r"|\boven\b|\bcooker\b|\bsizzl|\bair[- ]?fr", re.I)
+# "While the chicken cooks, slice the onion" is about the onion.
+NO_HEAT = re.compile(r"\b(?:while|once|when|after|as soon as)\b[^,.!]*[,.!]|\b(?:off|from|out of)(?: the)? (?:heat|oven|pan|grill|stove|air fryer|pot)\b|\bpre-?heat\b[^.!]*", re.I)
+WAITS = re.compile(r"\b(?:marinat|chill|refrigerat|fridge|freez|soak|rest|cool|brine|set aside)", re.I)
+# "You can eat them like this, or bake them first."
+MAYBE = re.compile(r"\byou can\b[^.!]*|[^.!,;]*\bif you (?:like|want|prefer)\b[^.!]*", re.I)
+MIXED = re.compile(r"\b(?:mix(?!ture)|combine|shape|form|roll|stuff|knead|blend|press|thread|fill)\w*", re.I)
+SHAPES = re.compile(r"\b(?:loaf|loaves|meatloaf|(?:meat)?balls?|patty|patties|burgers?|kebabs?|skewers?|dumplings?|nuggets?|fritters?|cakes?|rolls?|parcels?|mixture|filling)\b", re.I)
+
+
+# "Take the salmon out of the pan. Melt the butter." After this the salmon is gone.
+TAKEN_OUT = re.compile(r"\b(?:take|remove|lift|move|transfer|scoop)\b[^.!]*\b(?:out|off|from|to|onto|aside)\b", re.I)
+
+
+def cooks(card: dict, name: str = "") -> bool:
+    """Does this card heat something? With a name: does it heat this food?"""
+    text = card["instruction"]
+    gone = next((m.start() for m in TAKEN_OUT.finditer(text) if name and mentions(m[0], name)), None)
+    text = NO_HEAT.sub(" ", text[:gone])
+    return bool(HEATS.search(text)) or gone != 0 and bool(card["duration_seconds"]) and not WAITS.search(text)
+
+
+def cooking_cards(cards: list[dict], using: list[int], name: str = "") -> list[dict]:
+    """The cards where a raw food gets hot. "using" are the cards that name it. After that it can be called a loaf or meatballs."""
+    if not using:
+        return []
+    hot, last = [cards[i] for i in using if cooks(cards[i], name)], using[-1]
+    hot = [c for c in hot if cooks({**c, "instruction": MAYBE.sub(" ", c["instruction"])}, name)] or hot
+    later = [c for c in cards[last + 1:] if cooks(c)]
+    if later and (not hot or MIXED.search(cards[last]["instruction"])):
+        shaped = [c for c in later if SHAPES.search(f"{c.get('title', '')} {c['instruction']}")]
+        return shaped or hot or [next((c for c in later if c["duration_seconds"]), later[0])]
+    return hot
+
+
 def add_cue(done_when: str | None, degrees: int, sentence: str) -> str:
     """Keep the page's own cue, and add the safe temperature if it does not name one that is high enough."""
     if (inside(done_when) or 0) >= degrees:
         return done_when
+    if "see-through" in sentence and not inside(done_when) and re.search(r"see[- ]through|opaque|flak", done_when or "", re.I):
+        return done_when  # It already says how fish looks when it is done.
     # A sentence with a lower temperature would contradict the safe one, so it goes.
     kept = " ".join(s for s in re.split(r"(?<=[.!?])\s+", done_when or "") if s and not inside(s))
     return f"{kept.rstrip('. ')}. {sentence}" if kept else sentence

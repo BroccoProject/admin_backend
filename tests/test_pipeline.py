@@ -14,9 +14,9 @@ from infrastructure.ai.service import TextAI
 from infrastructure.database.connection_admin import AsyncAdminSessionLocal
 from infrastructure.database.models import Ingredient
 from services.pipeline import checks, forms
-from services.pipeline.pages import PageError, PageReader
+from services.pipeline.pages import PageError, PageReader, extract, groups_in_text, page_text, portions
 from services.pipeline.photos import PhotoFinder, certain, other_spelling, shows
-from services.pipeline.pipeline import Pipeline
+from services.pipeline.pipeline import Pipeline, right_values, size
 from services.recipes.videos import VideoFinder
 from worker import Worker
 
@@ -93,7 +93,7 @@ class FakeAI:
         self.prompts = []
         self.answers = {"links": {"links": [{"url": f"https://{h}/recipe", "dish": "x"} for h in [*PAGES, "refuses.com"]]}, "servings": facts(), "dish": cards(),
                         "differences": {"differences": []}, "foods": {"foods": []}, "names": {"names": []}, "good": {"good": [2]},
-                        "named": {"named": []}, "lines": {"lines": []}, "videos": {"videos": []}} | answers
+                        "named": {"named": []}, "lines": {"lines": []}, "videos": {"videos": []}, "portions": {"portions": 4, "minutes": 50}} | answers
 
     async def answer(self, question, timeout):
         self.prompts.append(question.prompt)
@@ -191,7 +191,7 @@ async def test_nutrition_is_compared_with_the_page(kitchen, wrong, asked):
     item = (await run(kitchen, ai, transport=pages(330)))["items"][0]
     detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
     found = [p["text"] for p in detail["problems"] if p["key"].startswith("nutrition")]
-    assert len(found) == asked and all("1 cup rice" in text and "the page says 330 and 38 g" in text for text in found)
+    assert len(found) == asked and all("1 cup rice" in text and "the page says 330 kcal and 38 g" in text for text in found)
     assert (detail["base"]["kcal"], detail["base"]["protein"]) == (330, 38) and sum("The page says 330 kcal" in p for p in ai.prompts) == 1
 
 
@@ -252,7 +252,7 @@ def estimate(grams, counted=False, line=4, **values) -> dict:
 @pytest.mark.parametrize("quote, name, amount, unit, answer, line, note, question", [
     ("1 large scoop feta", "feta", "1", "large scoop", estimate(68), (70, "g"), "1 large scoop", "The page says '1 large scoop feta'. We estimated 70 g"),
     ("½ recipe homemade feta", "feta", "½", "recipe", estimate(121), (120, "g"), None, "The page says '½ recipe homemade feta'. We estimated 120 g"),
-    ("12 feta", "feta", "12", None, estimate(96, True), (12, "piece"), None, "'12 feta': we estimated that one weighs 8 g"),
+    ("12 feta", "feta", "12", None, estimate(96, True), (95, "g"), "12 pieces", "'12 feta': we estimated that one weighs 8 g"),
     ("feta", "feta", None, None, estimate(98), (100, "g"), None, "The page does not say how much feta it needs. We estimated 100 g"),
     ("avocado", "avocado", None, None, estimate(160), (1, "piece"), None, "The page does not say how much avocado it needs. We estimated 1 piece (150 g)"),
     ("note: feta is nice too", "feta", None, None, estimate(0), (None, None), "optional", "'note: feta is nice too' looks like a note. We made feta optional and count nothing for it"),
@@ -306,7 +306,7 @@ async def test_unknown_food_gets_estimated_values(kitchen, values, known):
     failed = [c["problem"] for c in detail["recipe"]["checks"] if not c["ok"]]
     assert detail["problems"] == [] and detail["recipe"]["data"]["ingredients"][3]["unit"] == "tbsp", "The page says how much it is"
     if known:
-        assert failed == ["Not confirmed: grillkrydda (155 kcal and 13 g protein in 100 g)"] and detail["ingredients"][3]["matched_to"] == "Estimated by AI"
+        assert failed == ["Not confirmed: grillkrydda (155 kcal and 13 g protein in 100 g, no allergens)"] and detail["ingredients"][3]["matched_to"] == "Estimated by AI"
     else:
         assert "grillkrydda has no nutrition values" in failed, "900 kcal do not fit 13 g protein, 1 g carbs and 11 g fat"
 
@@ -314,6 +314,7 @@ async def test_unknown_food_gets_estimated_values(kitchen, values, known):
 @pytest.mark.parametrize("answer, added, question", [
     ({"kind": "on the list", "line": 2, "grams": None}, None, None), ({"kind": "made here", "line": None, "grams": None}, None, None),
     ({"kind": "only an idea", "line": None, "grams": None}, None, None),
+    ({"kind": "missing", "line": None, "grams": 2}, (2, "g"), None),
     ({"kind": "missing", "line": None, "grams": 95}, (95, "g"), "The steps use lettuce, but the page's list does not have it. We added 95 g"),
     ({"kind": "on the list", "line": 40, "grams": None}, None, "The steps name something that is not on the ingredient list: lettuce"),
     ({"kind": "missing", "line": None, "grams": None}, None, "The steps name something that is not on the ingredient list: lettuce")])
@@ -369,7 +370,7 @@ async def test_wrong_facts_are_asked_again_and_then_shown(kitchen):
     item = (await run(kitchen, ai))["items"][0]
     detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
     texts = " ".join(p["text"] for p in detail["problems"])
-    assert item["state"] == "check" and "500 g chicken breast" in texts and "Bake until done" in texts
+    assert item["state"] == "check" and "Bake until done" in texts and "500" not in texts, "Code reads the amount itself, so a wrong one from AI does not matter"
     assert detail["recipe"]["data"]["ingredients"][0]["amount"] == 300, "The amount always comes from the page"
     refused = await kitchen.post("/imports/review/publish", json={"ids": [item["id"]]})
     assert refused.status_code == 422
@@ -632,6 +633,8 @@ def test_numbers_in_cards_read_well():
     slots = {"n1": {"label": "0.75 teaspoon"}, "n2": {"label": "2–2.5 cm cubes"}, "n3": {"label": "0.25-cupfuls"}, "n4": {"label": "1.5 tablespoons"}}
     assert checks.fill_in("Sprinkle {n1} on.", slots) == "Sprinkle ¾ teaspoon on."
     assert checks.fill_in("Cut it into cubes of {n2}.", slots) == "Cut it into cubes of 2–2.5 cm."
+    assert checks.fill_in("Shape it into a loaf about 23 x 13 cm loaf.", slots) == "Shape it into a loaf about 23 x 13 cm."
+    assert checks.fill_in("Use a dish, about 23 x 33 cm dish, or a 30 cm (30-cm) pan.", slots) == "Use a dish, about 23 x 33 cm, or a 30 cm pan."
     assert checks.fill_in("Blend some of the beans with some of the broth.", slots) == "Blend some of the beans with some of the broth."
     assert checks.fill_in("Drop it in {n3}, with {n4}.", slots) == "Drop it in ¼-cupfuls, with 1½ tablespoons."
 
@@ -649,3 +652,244 @@ def test_headings_and_quotes_of_pages():
     assert checks.sentences("Cook it, which can lead to burning.Some like it. Done!") == ["Cook it, which can lead to burning.", "Some like it.", "Done!"]
     assert checks.SERVING.search("Fresh fruit, jams and nuts are a few of our favorites.")
     assert checks.SERVING.search("Serve warm with rice, quinoa or noodles.") and not checks.SERVING.search("Add the oil.")
+
+
+def a_page(ingredients, steps=STEPS, body="", **more) -> dict:
+    recipe = {"@context": "https://schema.org", "@type": "Recipe", "name": "A dish", "recipeYield": "2 servings", "totalTime": "PT30M", "recipeIngredient": ingredients,
+              "recipeInstructions": [{"@type": "HowToStep", "text": s} for s in steps], **more}
+    return extract(f'<html><head><script type="application/ld+json">{json.dumps(recipe)}</script></head><body>{body}</body></html>', "https://a.com/x")
+
+
+def test_double_lines_and_headings_of_a_page():
+    """Turkey meatloaf lost a spoon of Worcestershire sauce, because the page has it for the meat and for the glaze."""
+    lines = ["1 lb turkey", "1 tbsp Worcestershire sauce", "½ cup ketchup", "1 tbsp Worcestershire sauce"]
+    group = '<div class="wprm-recipe-ingredient-group"><h4 class="wprm-recipe-group-name">{}</h4><ul>{}</ul></div>'
+    body = "".join(group.format(name, "".join(f'<li class="wprm-recipe-ingredient">{line}</li>' for line in part)) for name, part in (("Meatloaf:", lines[:2]), ("For the glaze", lines[2:])))
+    page = a_page(lines, body=body)
+    assert page["ingredients"] == lines and page["groups"] == ["Meatloaf", "Meatloaf", "For the glaze", "For the glaze"]
+    assert "Meatloaf:\n- 1 lb turkey" in page_text(page) and "For the glaze:\n- ½ cup ketchup" in page_text(page)
+    assert a_page(lines[:3] * 2)["ingredients"] == lines[:3], "The whole list twice is one list"
+    assert a_page(lines)["groups"] == [""] * 4 and "Other ingredients" not in page_text(a_page(lines))
+    assert groups_in_text("Ingredients:\n1 lb beef\nFor the sauce:\n2 tbsp soy sauce\nMethod:\nFry it.") == {"2 tbsp soy sauce": "For the sauce"}
+
+
+@pytest.mark.parametrize("text, expected", [("4 servings", 4), ("750 grams", None), ("1 loaf", None), ("2 dozen cookies", 24), ("60 cookies", 60), ("6-8 people", 6), ("0", None), (None, None)])
+def test_portions_of_a_page(text, expected):
+    assert portions(text) == expected
+
+
+def test_numbers_of_a_page():
+    page = a_page(INGREDIENTS, nutrition={"calories": "1,204 kcal", "proteinContent": "12.5 g"}, recipeYield="750 grams")
+    assert (page["kcal"], page["protein"], page["servings"]) == (1204, 12.5, None)
+
+
+def clean(foods=(), steps=(), **page) -> tuple[dict, list[str]]:
+    """What code makes of the facts, and what it finds wrong with them."""
+    found = facts() | {"ingredients": [{"name": n, "amount": a, "unit": u, "prep": None, "quote": q} for n, a, u, q in foods],
+                       "steps": [{"action": "", "times": [], "temperatures": [], "other_numbers": [], "done_when": None, **s} for s in steps]}
+    page = {"title": "x", "servings": 2, "minutes": 30, "ingredients": [], "steps": [s["quote"] for s in steps], **page}
+    form = forms.Facts.model_validate(found)
+    return checks.clean_facts(form, page), [p["text"] for p in checks.fact_problems(form, page_text(page), page)]
+
+
+def test_two_foods_in_one_line_and_one_line_twice():
+    both, oil = "1 onion and 2 carrots", "1 tbsp oil"
+    made, wrong = clean([("onion", "1", None, both), ("carrots", "2", None, both), ("leek", "2", "cups", "2 cups leek and peas"), ("peas", "2", "cups", "2 cups leek and peas"), ("oil", "1", "tbsp", oil)],
+                        ingredients=[oil, both, "2 cups leek and peas", oil], groups=["Meat", "", "", "Sauce"])
+    assert [(i["amount"], i["unit"]) for i in made["ingredients"]] == [(1, "piece"), (2, "piece"), (240, "ml"), (240, "ml"), (1, "tbsp")]
+    assert wrong == ["This ingredient was left out: '1 tbsp oil'. The page has this line 2 times"]
+    made, wrong = clean([("oil", "1", "tbsp", oil)] * 2, ingredients=[oil, oil], groups=["Meat", "Sauce"])
+    assert wrong == [] and [(i["amount"], i["group"]) for i in made["ingredients"]] == [(1, "Meat"), (1, "Sauce")]
+
+
+def test_times_and_temperatures_of_a_step():
+    chill, bake = "Marinate for at least 1 hour, or up to 8 hours.", "Bake at 350°F (175°C) for 20 minutes. Turn the pan 180 degrees."
+    made, wrong = clean(steps=[{"quote": chill, "times": ["at least 1 hour", "up to 8 hours"]}, {"quote": bake, "times": ["20 minutes"], "temperatures": ["350°F", "175°C"]},
+                               {"quote": "Bake at 400 degrees with 1 cup milk. Freeze it for 3 months, or store for 3 days.", "times": ["3 days"], "temperatures": ["400 degrees"]}])
+    assert [t["label"] for s in made["steps"] for t in s["temperatures"]] == ["175 °C", "200 °C"], "One temperature in two scales is one, and 400 without a scale is Fahrenheit"
+    assert [(t["label"], t["longest"], t["needed"]) for t in made["steps"][0]["times"]] == [("1 hour", False, True), ("8 hours", True, False)]
+    assert (made["minutes"], made["page_minutes"]) == (90, 30), "The page forgot the hour of waiting. Storing is no part of cooking"
+    assert not any("180" in text for text in wrong), "Turning the pan is no temperature"
+    _, wrong = clean(steps=[{"quote": "Bake at 400 degrees."}])
+    assert "Step 1: a time or temperature with 400 was left out" in wrong
+
+
+async def test_every_card_gets_its_own_amount(kitchen):
+    """The meat needs 2 spoons and the sauce 1, but both cards would show 3."""
+    item = (await run(kitchen, FakeAI()))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    assert [[(i["name"], i["amount"], i["unit"]) for i in c["ingredients"]] for c in detail["cards"]] == [
+        [("chicken breast", 300, "g"), ("olive oil", 2, "tbsp")], [("white rice", 190, "g"), ("olive oil", 1, "tbsp")], [("salt", None, None)]]
+
+    data, url = detail["recipe"]["data"], f"/recipes/{detail['recipe']['id']}"
+    oil = next(i for i in data["ingredients"] if i["unit"] == "tbsp")
+
+    async def save(change) -> tuple[list, dict]:
+        change(data)
+        saved = (await kitchen.put(url, json=data)).json()
+        data.update(saved["data"])
+        return [i["amount"] for s in data["steps"] for i in s["ingredients"] if i["ingredient_id"] == oil["ingredient_id"]], {c["key"]: c for c in saved["checks"]}["amounts"]
+
+    def oil_on_list(value):
+        return lambda d: next(i for i in d["ingredients"] if i["ingredient_id"] == oil["ingredient_id"]).update(amount=value)
+
+    def oil_on_card(d):
+        next(i for i in d["steps"][0]["ingredients"] if i["ingredient_id"] == oil["ingredient_id"]).update(amount=6)
+    amounts, check = await save(oil_on_list(6))
+    assert amounts == [4, 2] and check["ok"], "The cards follow the list"
+    amounts, check = await save(oil_on_card)
+    assert amounts == [6, 2] and check["problem"] == "The steps use 8 tbsp olive oil, but the list has 6 tbsp"
+
+
+async def test_the_question_about_a_card_goes_away_when_a_person_edits_it(kitchen):
+    wrong = {"differences": [{"card": n, "kind": "wrong moment", "page_sentence": STEPS[1], "problem": "The rice comes too late."} for n in (1, 2)]}
+    item = (await run(kitchen, FakeAI(differences=wrong)))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    data = detail["recipe"]["data"]
+    data["steps"][1]["instruction"] = "Rice first."
+    await kitchen.put(f"/recipes/{detail['recipe']['id']}", json=data)
+    assert [p["solved"] for p in (await kitchen.get(f"/imports/review/{item['id']}")).json()["problems"]] == [False, True]
+
+
+async def test_an_unused_ingredient_is_one_alert_that_ai_can_fix(kitchen):
+    forgets = cards()
+    forgets["cards"][2]["ingredients"] = []
+    item = (await run(kitchen, FakeAI(dish=forgets)))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    assert detail["problems"] == [] and [c["problem"] for c in detail["recipe"]["checks"] if not c["ok"]] == ["Not used: salt"]
+    assert (await kitchen.post(f"/imports/review/{item['id']}/fix")).status_code == 204
+    ai = FakeAI()
+    await work(ai)
+    assert any("Not used: salt" in p for p in ai.prompts) and (await kitchen.get("/imports/review")).json()[0]["state"] == "ready"
+
+
+async def test_missing_portions_and_time_are_estimated(kitchen):
+    def page(request):
+        text = html(PAGES.get(request.url.host, "")).replace("2 servings", "750 grams").replace('"totalTime": "PT35M", ', "" if request.url.host == "a.com" else '"totalTime": "PT40M", ')
+        return httpx.Response(200, html=text) if request.url.host in PAGES and request.url.path == "/recipe" else web(request)
+    given = facts() | {"servings": {"value": None, "quote": None}, "total_minutes": {"value": None, "quote": None}}
+    item = (await run(kitchen, FakeAI(servings=given), transport=lambda r: page(r)))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    data = detail["recipe"]["data"]
+    assert [p["text"] for p in detail["problems"]] == ["The page does not say how many portions it makes. We estimated 4"] and data["servings"] == 4
+    await kitchen.put(f"/recipes/{detail['recipe']['id']}", json={**data, "servings": 3})
+    assert (await kitchen.get("/imports/review")).json()[0]["state"] == "ready", "Changing the number answers the question"
+
+
+@pytest.mark.parametrize("page, others, asked, problem", [
+    (330, 650, 0, None),  # The page is off, the other sites agree with us.
+    (330, 340, 1, None),  # Far from both. AI looks, but finds no reason.
+    (200, 210, 1, "We get 689 kcal and 41 g protein, the page says 200 kcal and 38 g and other sites say 210 kcal and 38 g. Check the amounts and the 2 portions")])
+async def test_other_sites_are_a_second_opinion_on_nutrition(kitchen, page, others, asked, problem):
+    def pages(request):
+        kcal = page if request.url.host == "a.com" else others
+        text = html(PAGES.get(request.url.host, "")).replace('"recipeYield"', f'"nutrition": {{"calories": "{kcal} kcal", "proteinContent": "38 g"}}, "recipeYield"')
+        return httpx.Response(200, html=text) if request.url.host in PAGES and request.url.path == "/recipe" else web(request)
+    ai = FakeAI(wrong={"wrong": []})
+    item = (await run(kitchen, ai, "https://a.com/recipe", transport=pages))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    assert sum("The page says" in p for p in ai.prompts) == asked and [p["text"] for p in detail["problems"]] == ([problem] if problem else [])
+
+
+async def test_two_names_for_one_dish_in_the_same_run(kitchen):
+    result = await run(kitchen, FakeAI(servings=[facts()] * 4), "Chicken rice bake", "Chicken bake with rice")
+    first, second = result["items"]
+    assert first["state"] == "ready" and second["state"] == "skipped", second["message"]
+    started = await kitchen.post("/imports", json={"lines": ["Garlic prawns", "Garlic shrimp"]})
+    async def text_ai(key=None):
+        return TextAI(FakeAI(), AsyncAdminSessionLocal)
+    transport = httpx.MockTransport(web)
+    worker = Worker(PageReader(transport), PhotoFinder(transport), text_ai, VideoFinder(transport))
+    one, two = await worker.take(), await worker.take()  # Both are being worked on at the same time.
+    await worker.work(two)
+    await worker.work(one)
+    items = (await kitchen.get(f"/imports/{started.json()['id']}")).json()["items"]
+    assert items[1]["message"] == "Already in the queue: Garlic prawns" and items[0]["state"] != "skipped"
+
+
+async def test_an_estimated_piece_counts_for_others_only_after_a_yes(kitchen):
+    await ingredient(kitchen, "feta", food_group="dairy", kcal=265, protein_g=14, grams_per_piece=None)
+    item = (await run(kitchen, FakeAI(servings=facts_with("12 feta", "feta", "12"), **estimate(96, True)), transport=pages_with([*INGREDIENTS[:4], "12 feta"])))["items"][0]
+
+    async def weight():
+        return next(i for i in (await kitchen.get("/ingredients")).json() if i["name"] == "feta")["grams_per_piece"]
+    assert await weight() is None
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    await kitchen.post(f"/imports/review/{item['id']}/solve", json={"key": detail["problems"][0]["key"]})
+    assert await weight() == 8
+
+
+def test_an_optional_line_does_not_make_the_needed_one_optional():
+    cheese, pipeline = Ingredient(id=uuid4(), name="feta", food_group="dairy", grams_per_ml=0.6), Pipeline.__new__(Pipeline)
+
+    def lines(*rows):
+        return pipeline._lines({"ingredients": [{"name": "feta", "amount": a, "unit": "ml", "prep": None, "quote": q, "group": g} for a, q, g in rows]}, [cheese] * len(rows))[0]
+    both = lines((120, "½ cup feta, optional", ""), (480, "2 cups feta", ""))
+    assert (both["amount"], both["unit"], both["prep_note"]) == (360, "g", None) and [p["amount"] for p in both["parts"]] == [70, 290]
+    assert lines((120, "½ cup feta", "Sauce (OPTIONAL)"))["prep_note"] == "optional"
+
+
+def test_wine_has_energy_that_is_not_in_its_parts():
+    wine = forms.Estimate(line=1, grams=100, counted=False, kcal=83, protein_g=0.1, carbs_g=2.6, fat_g=0)
+    assert right_values(wine, "dry white wine") and not right_values(wine, "grape juice")
+
+
+async def test_ideas_for_serving_stay_ideas_when_they_are_optional(kitchen):
+    for name in ("quinoa", "parsley"):
+        await ingredient(kitchen, name, food_group="vegetable")
+    last = STEPS[2] + " Garnish with parsley if desired and serve over quinoa."
+    given = facts()
+    given["steps"][2]["quote"] = last
+    item = (await run(kitchen, FakeAI(servings=given, dish=cards() | {"cards": [*cards()["cards"][:2], {**cards()["cards"][2], "text": "Add salt. Add parsley if you like."}]}),
+                      transport=pages_with(last=last)))["items"][0]
+    names = [i["name"] for i in (await kitchen.get(f"/imports/review/{item['id']}")).json()["ingredients"]]
+    assert "parsley" in names and "quinoa" not in names
+
+
+async def test_a_new_ingredient_gets_the_allergens_that_its_name_says(kitchen):
+    foods = {"foods": [{"name": "smoked goat cheese", "same_as": None, "food_entry": 1, "food_group": "dairy", "contains_meat": False, "allergens": []}]}
+    quote = "100 g smoked goat cheese"
+    item = (await run(kitchen, FakeAI(servings=facts_with(quote, "smoked goat cheese", "100", "g"), foods=foods), transport=pages_with([*INGREDIENTS[:4], quote])))["items"][0]
+    checked = (await kitchen.get(f"/imports/review/{item['id']}")).json()["checks"]
+    assert any(c["problem"].startswith("Not confirmed: smoked goat cheese (") and c["problem"].endswith("contains milk)") for c in checked)
+
+
+def test_a_time_on_the_card_of_another_step():
+    made, _ = clean(steps=[{"quote": STEPS[0], "times": ["5 to 7 minutes"]}, {"quote": STEPS[1], "times": ["20 minutes"], "temperatures": ["400°F"]}])
+    draft = cards()
+    draft["cards"] = [{**draft["cards"][0], "text": "Bake for {t2}.", "ingredients": []}, {**draft["cards"][1], "text": "Fry for {t1} at {c1}.", "ingredients": []}]
+    texts = [p["text"] for p in checks.card_problems(forms.CardsDraft.model_validate(draft), made)]
+    assert texts == ["Card 1 has a time that belongs to step 2 of the page: 20 minutes", "Card 2 has a time that belongs to step 1 of the page: 5–7 minutes"]
+
+
+async def test_several_foods_in_one_line_stay_different_foods(kitchen):
+    quote = "olive oil, salt and halloumi (for garnishing)"
+    changed = facts_with(quote, "halloumi")
+    foods = {"foods": [{"name": "halloumi", "same_as": None, "food_entry": 1, "food_group": "dairy", "contains_meat": False, "allergens": []}]}
+    changed["ingredients"].append({**changed["ingredients"][4], "name": "salt"})
+    dish = cards()
+    dish["cards"][2]["ingredients"] = [5, 6]
+    item = (await run(kitchen, FakeAI(servings=changed, foods=foods, dish=dish), transport=pages_with([*INGREDIENTS[:4], quote])))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    halloumi = next(i for i in detail["ingredients"] if i["name"] == "halloumi")
+    assert halloumi["allergens"] == ["milk"], "It was olive oil before, because the line starts with it"
+
+
+def test_the_weight_without_bones_is_not_shown_on_a_card():
+    wings = {"ingredient_id": "w", "amount": 250.0, "unit": "g", "quotes": ["1 pound chicken wings"], "facts": [1], "parts": [{"fact": 1, "amount": 250.0, "unit": "g"}]}
+    draft = forms.CardsDraft.model_validate(cards() | {"cards": [{"title": "Fry", "text": "Fry the wings.", "done_when": None, "from_steps": [1], "ingredients": [1]}] * 2})
+    made, _ = clean([("chicken wings", "1", "pound", "1 pound chicken wings")])
+    food = {"w": Ingredient(name="chicken wing", aliases=[], food_group="poultry")}
+    assert Pipeline._card_amounts(draft, made, [{**wings, "prep_note": "(450 g with bones)"}], food) == [{}, {}]
+    assert Pipeline._card_amounts(draft, made, [{**wings, "prep_note": None}], food) == [{"w": [250.0, "g"]}, {}]
+
+
+def test_a_long_list_for_serving_is_not_another_version():
+    burgers = {"ingredients": ["1 lb turkey", "1 egg", "2 cups cabbage", "1 lime", "4 buns"], "groups": ["For the burgers", "For the burgers", "For the slaw", "For the slaw", "For serving"]}
+    assert size(burgers) == 2 and size({**burgers, "groups": []}) == 5 and size({**burgers, "groups": ["Sauce"] * 5}) == 5
+
+
+def test_a_wait_that_only_the_ingredient_line_names():
+    noodles, tofu = "4 oz dry rice noodles, soak in water for 1 hour", "300 g firm tofu (or use soft tofu and press it for 30 minutes first)"
+    made, _ = clean([("rice noodles", "4", "oz", noodles), ("tofu", "300", "g", tofu)], steps=[{"quote": "Fry the noodles for 5 minutes.", "times": ["5 minutes"]}])
+    assert [t["label"] for t in checks.slots_of(made).values()] == ["5 minutes", "1 hour"] and made["minutes"] == 90

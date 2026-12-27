@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from domain.taxonomy import MEAL_TYPES, METHODS, OCCASIONS, SKILLS
 
-VERSION = "2"
+VERSION = "3"
 
 
 class FoundPage(BaseModel):
@@ -55,6 +55,7 @@ Every quote must be copied character for character from the source.
 
 Ingredients: one entry for each food, in the order of the source. "salt and pepper" are two entries with the same quote. The name is only the food,
 without amount and preparation: "2 large carrots, diced" has the name "carrots", the amount "2" and the prep "diced". The quote is the whole line.
+A line that is on the list twice, for two parts of the dish, is two entries. A heading such as "For the sauce:" is no entry.
 Leave out water that is only used for boiling, and equipment.
 
 Steps: one entry for each step of the source, in order. Leave nothing out. The quote is the whole step.
@@ -129,6 +130,16 @@ False for a scoop, a jar, a batch, a spoon or a recipe.
 kcal, protein_g, carbs_g, fat_g: the nutrition of 100 g of this food as the line weighs it, like on a package."""
 
 
+class MissingDetails(BaseModel):
+    portions: int
+    minutes: int
+
+
+DETAILS = """A recipe page does not say how many portions it makes, or how long it takes. Estimate both from its ingredients and steps. A person checks it.
+portions: how many people it feeds as the usual meal, snack or dessert. A dozen cookies are 12 portions, a cake is mostly 8 to 12.
+minutes: all the work and all the waiting together, from the first step to the finished dish."""
+
+
 class WrongLine(BaseModel):
     line: int
     kind: Literal["another food", "wrong weight", "not all of it is eaten"]
@@ -177,6 +188,8 @@ Rules for every card:
 - Do not write how much of an ingredient to use. The app shows the amounts next to the card.
 - done_when: how to see, hear or feel that it is finished, only if a step you used has a fact for it. Otherwise null. Do not repeat it in the text.
 - from_steps: the numbers of the steps the card is made of. ingredients: the numbers of the ingredients it uses. Every ingredient must be on at least one card.
+- Headings such as "For the sauce:" show what belongs together, so "the sauce ingredients" are the ones under that heading.
+  The same food can have two numbers, for two parts of the dish. Give each card the number that is meant there, because the app takes the amount from it.
 - Optional things stay optional: say "if you like" where the card uses them. Name every optional extra once, on the card where the source has it.
 - Nobody may misunderstand a word. "Hot sauce" is a bottle of chilli sauce, so write "a little sauce from the pan".
 - Do not copy sentences. Say it in your own words.
@@ -202,6 +215,7 @@ class Differences(BaseModel):
 
 COMPARE = """You compare our recipe cards with the source recipe. Report only mistakes that would change the dish or confuse the cook:
 an ingredient used at the wrong moment, a missing action, a time or temperature for the wrong action, or a sign that the food is done which the source does not say.
+A heading such as "For the sauce:" shows which ingredients belong together.
 Never report these, they are right: everything on the ingredient list may be used and served, even if the steps do not mention it. Optional things and
 ideas for serving may be there or be missing. Amounts are missing on purpose, the app shows them next to the card. Different words, a different order of
 small preparations and merged steps are fine.

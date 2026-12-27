@@ -67,6 +67,29 @@ def usual_density(name: str, group: str | None) -> float | None:
     return DENSITY.get(group or "")
 
 
+# Words that say for sure what is inside. A name with a word of the second group is something else: coconut milk has no milk.
+ALLERGEN_WORDS = {
+    "milk": (r"milk|buttermilk|butter|ghee|cream|cheese|yogh?urts?|parmesan|parmigiano|mozzarella|cheddar|feta|ricotta|mascarpone|gouda|brie|gruyere|halloumi|paneer|pecorino|provolone|camembert|gorgonzola|burrata|kefir|quark|whey"
+             r"|custard|creme fraiche|half and half|ice cream", r"coconut|almond|oat|soy|rice|cashew|vegan|dairy[- ]free|plant|peanut|nut|cocoa|apple|beans?|lettuce|squash|tartar|shea|cookie"),
+    "eggs": (r"eggs?|egg (?:yolk|white)s?|mayonnaise|mayo|aioli|meringue", r"vegan|egg[- ]free|replacer|roll|wrappers?|plant"),
+    "gluten": (r"wheat|flour|bread|breadcrumbs?|panko|pasta|spaghetti|macaroni|penne|lasagn[ae]|couscous|bulgur|semolina|barley|rye|seitan|naan|pita|ciabatta|baguette|brioche|croutons?|farro|spelt"
+               r"|crackers?|filo|phyllo|beer|noodles?|ramen|udon|orzo|oats?|bagels?|croissants?|breaded|soy sauce", r"rice|glass|shirataki|courgette|zucchini|squash|corn|almond|coconut|chickpea|gram|tapioca|potato|buckwheat|cassava|gluten[- ]free|lentil|quinoa|soy flour|ginger|root|non-alcoholic"),
+    "fish": (r"(?:cat|sword|monk)?fish|pollock|snapper|sole|herring|sea bass|salmon|tuna|cod|anchov(?:y|ies)|trout|sardines?|mackerel|haddock|halibut|tilapia|worcestershire", r"vegan|shellfish|crayfish|vegetarian"),
+    "shellfish": (r"shrimps?|prawns?|crabs?|lobsters?|crayfish|langoustines?", r"vegan|apple|imitation"),
+    "molluscs": (r"mussels?|clams?|oysters?|scallops?|squid|calamari|octopus", r"mushrooms?|vegan|vegetarian"),
+    "soy": (r"soy|soya|tofu|edamame|tempeh|miso|tamari|teriyaki", r"soy[- ]free"),
+    "nuts": (r"almonds?|walnuts?|cashews?|pecans?|hazelnuts?|pistachios?|macadamias?|marzipan|praline|nutella", r"extract|flavou?r"),
+    "peanuts": (r"peanuts?|satay", r"peanut[- ]free"), "sesame": (r"sesame|tahini|hummus|za'?atar", r"sesame[- ]free"),
+    "mustard": (r"mustard|dijon", r"greens"), "celery": (r"celery|celeriac", r"celery[- ]free"),
+}
+
+
+def allergens_in(name: str) -> set[str]:
+    """Allergens that the name of a food gives away. A person still confirms every new ingredient."""
+    name = re.sub(r"\(.*?\)", " ", name.lower())
+    return {key for key, (words, other) in ALLERGEN_WORDS.items() if re.search(rf"\b(?:{words})\b", name) and not re.search(rf"\b(?:{other})\b", name)}
+
+
 @dataclass(frozen=True)
 class StartingIngredient:
     name: str

@@ -5,12 +5,15 @@ import ipaddress
 import re
 import socket
 import zlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
 from recipe_scrapers import scrape_html
+
+from domain.recipes.amounts import plain
+from domain.recipes.models import MOST_MINUTES, MOST_PORTIONS
 
 AGENT = "recipe-page-reader"
 HEADERS = {"User-Agent": f"{AGENT}/1.0", "Accept": "text/html", "Accept-Language": "en"}
@@ -146,8 +149,52 @@ class PageReader:
 
 
 def first_number(text: object) -> float | None:
-    found = re.search(r"\d+(?:\.\d+)?", str(text or ""))
+    found = re.search(r"\d+(?:\.\d+)?", plain(str(text or "")))  # Also "1,204 kcal".
     return float(found[0]) if found else None
+
+
+# "750 grams" and "1 loaf" do not say how many people it feeds.
+NO_PORTIONS = re.compile(r"(?:kilo)?grams?|k?g|m?l|(?:milli)?lit(?:er|re)s?|ounces?|oz|pounds?|lbs?|cups?|pints?|quarts?|gallons?|tablespoons?|tbsp|inch(?:es)?|cm"
+                         r"|batch(?:es)?|loaf|loaves|cakes?|pies?|jars?|layers?|pans?|trays?|recipes?")
+
+
+def portions(text: object) -> int | None:
+    found = re.search(r"(\d+)\s*-?\s*([a-z]*)", plain(str(text or "")))
+    if not found or NO_PORTIONS.fullmatch(found[2]):
+        return None
+    count = int(found[1]) * (12 if found[2] == "dozen" else 1)
+    return count if 1 <= count <= MOST_PORTIONS else None
+
+
+def tidy_line(line: str) -> str:
+    """Some sites put the box that readers can tick into the text: "▢ 1 teaspoon salt"."""
+    return re.sub(r"^[^\w(¼-¾⅐-⅞]+", "", re.sub(r"\s+", " ", line)).strip()
+
+
+def without_copy(lines: list) -> list:
+    """Some pages have their whole list twice. A single line that is there twice is two amounts, such as oil for the pan and for the sauce."""
+    counts = Counter(lines)
+    return list(counts) if sum(n > 1 for n in counts.values()) >= 0.8 * len(counts) else lines
+
+
+def grouped(page, lines: list[str]) -> list[tuple[str, str]]:
+    """Every line with the heading above it, such as "For the sauce"."""
+    try:
+        found = [(re.sub(r"\s+", " ", group.purpose or "").strip(" :"), tidy_line(line)) for group in page.ingredient_groups() for line in group.ingredients]
+    except Exception:  # The headings do not fit the list, so the page has a form that the reader does not know.
+        found = []
+    return found if Counter(line for _, line in found if line) == Counter(lines) else [("", line) for line in lines]
+
+
+def groups_in_text(text: str) -> dict[str, str]:
+    """The same for pasted text. There a heading is a short line that ends with a colon."""
+    heading, found = "", {}
+    for line in filter(None, map(str.strip, text.splitlines())):
+        if re.fullmatch(r"[^\d.]{3,50}:", line) and len(line.split()) <= 7:
+            heading = "" if re.match(r"(?:the )?(?:ingredients|directions|instructions|method|steps|preparation)\b", line, re.I) else line.strip(" :")
+        elif heading:
+            found[tidy_line(line)] = heading
+    return found
 
 
 def extract(html: str, url: str) -> dict:
@@ -162,19 +209,17 @@ def extract(html: str, url: str) -> dict:
         except Exception:
             return None
 
-    # Some sites put the box that readers can tick into the text: "▢ 1 teaspoon salt".
-    tidy = [re.sub(r"^[^\w(¼-¾⅐-⅞]+", "", re.sub(r"\s+", " ", line)).strip() for line in get("ingredients") or []]
+    lines = without_copy(grouped(page, [line for line in map(tidy_line, get("ingredients") or []) if line]))
     steps = [re.sub(r"\s+", " ", line).strip() for line in get("instructions_list") or []]
     if len(steps) == 1:  # Everything in one paragraph.
         steps = [s for s in re.split(r"(?<=[.!])\s+(?=[A-Z])", steps[0]) if s]
-    servings = re.search(r"\d+", str(get("yields") or ""))
     minutes = get("total_time")
     official = get("canonical_url") or ""  # Without additions such as ?load_all_comments=1.
     url = official if official.startswith("http") and site_of(official) == site_of(url) else url
     result = {
         "url": url, "site": site_of(url), "title": re.sub(r"\s+", " ", get("title") or "").strip(),
-        "ingredients": [line for line in dict.fromkeys(tidy) if line], "steps": [s for s in steps if s],
-        "servings": int(servings[0]) if servings else None, "minutes": int(minutes) if minutes else None,
+        "ingredients": [line for _, line in lines], "groups": [heading for heading, _ in lines], "steps": [s for s in steps if s],
+        "servings": portions(get("yields")), "minutes": int(minutes) if minutes and 0 < minutes <= MOST_MINUTES else None,
         "ratings": int(get("ratings_count") or 0), "category": str(get("category") or ""),
         "protein": first_number((get("nutrients") or {}).get("proteinContent")), "kcal": first_number((get("nutrients") or {}).get("calories")),
         "videos": list(dict.fromkeys(YOUTUBE.findall(html.replace("\\/", "/"))))[:6],
@@ -184,12 +229,23 @@ def extract(html: str, url: str) -> dict:
     return result
 
 
+def with_headings(entries: list[tuple[str, str]]) -> list[str]:
+    """The lines of an ingredient list, with every heading above its lines. The key is the heading of a line."""
+    result, last = [], ""
+    for heading, line in entries:
+        if heading != last:
+            result.append(f"{heading or 'Other ingredients'}:")
+            last = heading
+        result.append(line)
+    return result
+
+
 def page_text(page: dict) -> str:
     """What AI gets to see, and what its quotes are checked against."""
     if page.get("text"):
         return page["text"]
     return "\n".join([
         page["title"], f"Portions: {page['servings'] or 'not given'}", f"Total time: {page['minutes'] or 'not given'} minutes" if page["minutes"] else "",
-        "", "Ingredients", *(f"- {line}" for line in page["ingredients"]),
+        "", "Ingredients", *with_headings([(heading, f"- {line}") for heading, line in zip(page.get("groups") or [""] * len(page["ingredients"]), page["ingredients"])]),
         "", "Steps", *(f"{i}. {line}" for i, line in enumerate(page["steps"], 1)),
     ])

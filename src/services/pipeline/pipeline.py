@@ -5,27 +5,28 @@ import re
 from collections import Counter
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from domain.exceptions import InvalidInputError
 from domain.recipes.amounts import CONTAINERS, NUMBER, neat, piece_weight, plain, read_amount
+from domain.recipes.card_amounts import Food as Measured, add, fit, share_out
 from domain.recipes.matching import RAW, Names, alike, dish_words, is_cooked, same_name, tokens, without_amount
-from domain.recipes.models import LONGEST_TIMER, RecipeInput
+from domain.recipes.models import LONGEST_TIMER, MOST_MINUTES, MOST_PORTIONS, RecipeInput
 from domain.recipes.rules import ON_THE_SIDE, PROTEIN_NAMES, Calculated, Food, calculate
-from domain.recipes.safety import add_cue, inside, mentions, rule_for
+from domain.recipes.safety import add_cue, cooking_cards, inside, mentions, raise_low, rule_for, stays_raw
 from domain.recipes.units import ML
 from infrastructure.ai.base import AIBadAnswer, AILimitReached, AIUnavailable
 from infrastructure.ai.service import TextAI
-from infrastructure.database.models import ImportItem, Ingredient, Recipe, Technique
-from services.ingredients.foods import search_foods, usual_density
+from infrastructure.database.models import ImportBatch, ImportItem, Ingredient, Recipe, Technique
+from services.ingredients.foods import allergens_in, search_foods, usual_density
 from services.ingredients.ingredient_service import IngredientService
 from services.pipeline import forms
 from services.pipeline.catalogue import SITES_NEEDED, listed_pages
 from services.pipeline.checks import (
     OPTIONAL, OTHER_WAY, SERVING, card_problems, clean_facts, fact_problems, fill_in, problem, real_differences, sentences, slots_of, tidy_quotes,
 )
-from services.pipeline.pages import PageError, PageReader, page_text, site_of
+from services.pipeline.pages import PageError, PageReader, page_text, site_of, with_headings
 from services.pipeline.photos import PhotoFinder
 from services.recipes.recalculate import FOOD_FIELDS, recalculate_recipes
 from services.recipes.recipe_service import RecipeService, as_input
@@ -51,8 +52,10 @@ CHANGES_WHEN_COOKED = ("grain", "pulse", "meat", "poultry", "fish", "seafood")
 HEAT = re.compile(r"\b(heat|boil|bake|fry|fried|oven|simmer|toast|grill|roast|microwave|cook|stove|sauté|saute|melt)", re.I)
 PREHEAT = re.compile(r"\bpre-?heat\w*\b", re.I)
 REHEATED = re.compile(r"\b(?:heated|hot|warm|warmed)\b[^.]*\bthrough\b", re.I)  # Then it was cooked on an earlier card.
-DONE = re.compile(r"\b(cooked|done|pink|opaque|see-through|through|no longer red)\b", re.I)
+DONE = re.compile(r"\b(cooked|done|pink|opaque|see-through|through|no longer red|flak\w*)\b", re.I)
+PART = re.compile(r"\b(?:serv|optional|topping|garnish|slaw|sauce|gravy|dressing|salsa|glaze|marinade|seasoning|rub|crust|dough|frosting|icing|streusel|filling)", re.I)
 CORRECTIONS = 2
+A_LITTLE = 5  # Grams. Nobody has to confirm the cooking spray for the pan.
 HEAVIEST = 5000  # Grams. An estimate above this is a mistake.
 
 
@@ -93,8 +96,25 @@ def far_apart(ours: tuple[int, int], page: tuple[float, float]) -> bool:
     return abs(ours[0] - page[0]) >= 50 and off(ours[0], page[0]) or abs(ours[1] - page[1]) >= 10 and off(ours[1], page[1])
 
 
+def size(page: dict) -> int:
+    """How many ingredients the dish itself has. A long list for the sauce or for serving does not make it another dish."""
+    return sum(not PART.search(heading) for heading in page.get("groups") or []) or len(page["ingredients"])
+
+
+def is_heated(facts: dict) -> bool:
+    return bool(HEAT.search(" ".join(s["quote"] for s in facts["steps"])) or any(s["temperatures"] for s in facts["steps"]))
+
+
+def whole(amount: tuple[float | None, str | None] | None) -> tuple[float, str] | None:
+    return (float(amount[0]), amount[1]) if amount and amount[0] else None
+
+
 def poured(food: Ingredient) -> bool:
     return bool(food.food_group in ("liquid", "condiment") or re.search(r"oil|milk|buttermilk|\bcream$", food.name))
+
+
+def measured(food: Ingredient, *names: str) -> Measured:
+    return Measured([*names, food.name], float(food.grams_per_piece or 0) or None, float(food.grams_per_ml or 0) or None)
 
 
 def as_amount(food: Ingredient, grams: float) -> tuple[float, str]:
@@ -117,10 +137,14 @@ def measure(quote: str, name: str) -> str | None:
     return before if re.fullmatch(rf"{NUMBER} [a-z]+(?: [a-z]+)?", before) and not re.search(r"\b(?:recipe|batch|portion|serving|homemade)", before) else None
 
 
-def right_values(e: forms.Estimate) -> bool:
-    """Fat, carbohydrates and protein have to add up to the energy, otherwise the numbers are made up."""
-    parts = (e.protein_g, e.carbs_g, e.fat_g)
-    return min(parts) >= 0 and sum(parts) <= 101 and abs(4 * e.protein_g + 4 * e.carbs_g + 9 * e.fat_g - e.kcal) <= 0.25 * e.kcal + 20
+ALCOHOL = re.compile(r"\b(?:wine|beer|ale|stout|lager|cider|vodka|rum|gin|whiske?y|bourbon|brandy|cognac|tequila|sherry|port|marsala|vermouth|sake|mirin|liqueur|prosecco|champagne)\b")
+
+
+def right_values(e: forms.Estimate, name: str = "") -> bool:
+    """Fat, carbohydrates and protein have to add up to the energy, otherwise the numbers are made up. Alcohol brings energy of its own."""
+    parts, energy = (e.protein_g, e.carbs_g, e.fat_g), 4 * e.protein_g + 4 * e.carbs_g + 9 * e.fat_g
+    fits = abs(energy - e.kcal) <= 0.25 * e.kcal + 20 or bool(ALCOHOL.search(name)) and energy <= e.kcal <= 350
+    return min(parts) >= 0 and sum(parts) <= 101 and fits
 
 
 def in_this_line(names: Names, name: str, known: Ingredient | None, fact: dict) -> tuple[str, Ingredient | None]:
@@ -183,14 +207,21 @@ class Pipeline:
     async def _known(self, item: ImportItem, url: str | None) -> list[dict]:
         async with self.sessions() as db:
             library = (await db.execute(select(Recipe.id, Recipe.title, Recipe.source_url))).all()
+        # Dishes that are still in the queue count too, but only those before this one. Otherwise two of them would wait for each other.
+        async with self.admin_sessions() as db:
+            mine = (await db.execute(select(ImportBatch.created_at).where(ImportBatch.id == item.batch_id))).scalar_one()
+            queue = (await db.execute(select(ImportItem.id, ImportItem.name, ImportItem.link).join(ImportBatch).where(
+                ImportItem.status.in_(("waiting", "running")), ImportItem.recipe_id.is_(None), ImportItem.id != item.id,
+                tuple_(ImportBatch.created_at, ImportItem.position) < (mine, item.position)))).all()
         problems = []
-        for recipe_id, title, source in library:
-            if recipe_id == item.recipe_id or item.results.get("anyway"):
-                continue
-            if dish_words(title) == dish_words(item.name) or (url and source == url):
-                raise Stop("skipped", f"Already in the library: {title}")
-            if alike(dish_words(title), dish_words(item.name)):
-                problems.append(problem("similar", f"Looks like '{title}', which is already in the library"))
+        for rows, where in ((library, "in the library"), (queue, "in the queue")):
+            for recipe_id, title, source in rows:
+                if recipe_id == item.recipe_id or item.results.get("anyway"):
+                    continue
+                if dish_words(title) == dish_words(item.name) or (url and source == url):
+                    raise Stop("skipped", f"Already {where}: {title}")
+                if alike(dish_words(title), dish_words(item.name)):
+                    problems.append(problem("similar", f"Looks like '{title}', which is already {where}"))
         return problems
 
     async def _search(self, dish: str, without: list[str]) -> list[str]:
@@ -270,8 +301,8 @@ class Pipeline:
             group = [p for p in named if p is not page and same(page, p)]
             readable = sum(read_amount(line) is not None for line in page["ingredients"]) / max(len(page["ingredients"]), 1)
             # A page with far more ingredients than the others often has several versions of the dish in one list.
-            sizes = sorted(len(p["ingredients"]) for p in group)
-            if sizes and not given and len(page["ingredients"]) > 1.6 * sizes[len(sizes) // 2] + 2:
+            sizes = sorted(map(size, group))
+            if sizes and not given and size(page) > 1.6 * sizes[len(sizes) // 2] + 2:
                 mixed += 1
                 continue
             points = len(group) + 2 * bool(page["servings"]) + 2 * bool(page["minutes"]) + 3 * readable + math.log10(page["ratings"] + 1)
@@ -317,8 +348,11 @@ class Pipeline:
     # 6. Match ingredients and calculate
     async def match(self, item: ImportItem) -> dict:
         facts, page = item.results["check"]["facts"], item.results["base"]["page"]
+        details, unsaid = await self._missing_details(item, facts)
+        facts = {**facts, **details}
         async with self.one_at_a_time, self.sessions() as db:
             known, problems, aliases = await self._ingredients(db, facts)
+            problems = unsaid + problems
             lines = self._lines(facts, known)
             every = (await db.execute(select(Ingredient))).scalars().all()
             listed = {word for i in facts["ingredients"] for word in tokens(i["quote"])} | {w for i in known for w in tokens(i.name)}
@@ -327,13 +361,15 @@ class Pipeline:
             named_only: dict[Ingredient, tuple[str, str]] = {}
             for sentence in (s for step in facts["steps"] for s in sentences(step["quote"])):
                 named, optional, serving = names.in_text(sentence), OPTIONAL.search(sentence), SERVING.search(sentence)
+                before_serving = names.in_text(sentence[:serving.start()]) if serving and optional else {}
                 if serving:  # "Serve with lemon wedges": nobody needs to know how many.
                     for line in lines:
                         if line["amount"] is None and not ON_THE_SIDE.search(line["prep_note"] or "") and any(str(i.id) == line["ingredient_id"] for i in named):
                             line["prep_note"] = ", ".join(filter(None, [line["prep_note"], "to serve"]))
-                if OTHER_WAY.search(sentence) or (serving and not optional):  # Only an idea of the author.
+                if OTHER_WAY.search(sentence):  # Only an idea of the author.
                     continue
-                for extra, words in named.items():
+                # So is "if desired, serve over pasta or rice". What the sentence names before that is a real optional extra.
+                for extra, words in (before_serving if serving else named).items():
                     if extra.id in also_listed or {tokens(extra.name)[0], tokens(extra.name)[-1], words[-1]} & listed or extra.name == "water":
                         continue
                     if extra.name in ("salt", "black pepper") or optional:  # Needs no amount.
@@ -349,9 +385,24 @@ class Pipeline:
             self._only_toppings(page, facts, lines, by_id, problems)
             foods = [self._food(line, by_id[line["ingredient_id"]]) for line in lines]
         result = calculate(foods, facts["servings"], facts["minutes"], [], [])
-        problems += await self._compare_nutrition(page, foods, lines, result, facts["servings"])
+        others = {p["url"] for p in item.results["base"]["others"]}
+        others = [(p["kcal"], p["protein"]) for p in item.results["read"]["pages"] if p["url"] in others and (p.get("kcal") or 0) >= 30 and p.get("protein") is not None]
+        problems += await self._compare_nutrition(page, foods, lines, result, facts["servings"], others)
         text = f"{result.protein_g} g protein, {result.kcal} kcal" if result.kcal is not None else "; ".join(result.problems)[:200]
-        return {"text": text, "lines": lines, "problems": problems, "source": page["url"], "aliases": aliases}
+        return {"text": text, "lines": lines, "problems": problems, "source": page["url"], "aliases": aliases, "details": details}
+
+    async def _missing_details(self, item: ImportItem, facts: dict) -> tuple[dict, list[dict]]:
+        """A page without a time or portions gets the usual time of the other sites, or an estimate of AI. A person confirms it."""
+        missing = [key for key in ("servings", "minutes") if not facts[key]]
+        times = sorted(p["minutes"] for p in item.results["base"]["others"] if p["minutes"])
+        found = {"minutes": times[len(times) // 2]} if "minutes" in missing and len(times) > 1 else {}
+        if set(missing) - found.keys():
+            guess = await self._ask(forms.MissingDetails, "estimate", forms.DETAILS, page_text(item.results["base"]["page"]))
+            for key, value, most in (("servings", guess.portions, MOST_PORTIONS), ("minutes", guess.minutes, MOST_MINUTES)):
+                if key in missing and key not in found and 1 <= value <= most:
+                    found[key] = value
+        texts = {"servings": "The page does not say how many portions it makes. We estimated {}", "minutes": "The page does not say how long it takes. We estimated {} minutes"}
+        return found, [problem("estimate", texts[key].format(value), field=key, value=value) for key, value in found.items()]
 
     @staticmethod
     def _food(line: dict, ingredient: Ingredient) -> Food:
@@ -382,8 +433,9 @@ class Pipeline:
                 continue
             line = {**self._line(food, *as_amount(food, about.grams), None, "Only named in the steps", []), "word": words}
             lines.append(line)
-            problems.append(self._estimated(line, f"The steps use {food.name}, but the page's list does not have it. "
-                                                  f"We added {amount_text(line['amount'], line['unit'], self._food(line, food).grams)}"))
+            if about.grams > A_LITTLE:
+                problems.append(self._estimated(line, f"The steps use {food.name}, but the page's list does not have it. "
+                                                      f"We added {amount_text(line['amount'], line['unit'], self._food(line, food).grams)}"))
         return problems
 
     async def _estimate(self, db: AsyncSession, dish: str, facts: dict, lines: list[dict], by_id: dict[str, Ingredient]) -> list[dict]:
@@ -409,24 +461,18 @@ class Pipeline:
             for e in answer.lines:
                 if e.line not in still_open:
                     continue
-                line, no_weight = lines[e.line - 1], still_open.pop(e.line)
+                line, no_weight = lines[e.line - 1], still_open[e.line]
                 food = by_id[line["ingredient_id"]]
-                if not self._food(line, food).has_values and right_values(e):
+                if not self._food(line, food).has_values and right_values(e, food.name):
                     await IngredientService(db).save(food.id, {"name": food.name, "aliases": food.aliases, "confirmed": False, "matched_to": "Estimated by AI",
                                                                **{k: round(getattr(e, k), 1) for k in ("kcal", "protein_g", "carbs_g", "fat_g")}})
                 if no_weight and 0 <= e.grams <= HEAVIEST:
                     problems.append(self._weigh(line, food, e, facts))
-                    if e.counted and food.id not in weighed:
-                        weighed.append(food.id)
-                elif no_weight:
-                    still_open[e.line] = True
         if weighed:
             await db.flush()
             await recalculate_recipes(db, using=weighed)
             await db.commit()
-        # Without an answer the recipe keeps its old question. A missing weight already stops it from being published.
-        return problems + [problem("numbers", f"The page does not say how much this is: '{lines[n - 1]['quotes'][0][:80]}'")
-                           for n, no_weight in still_open.items() if no_weight and vague & set(lines[n - 1]["facts"])]
+        return problems  # What is still open has no weight, and that already stops the recipe from being published.
 
     def _weigh(self, line: dict, food: Ingredient, e: forms.Estimate, facts: dict) -> dict:
         """Puts an estimated weight into the line, and says so."""
@@ -438,9 +484,11 @@ class Pipeline:
             line["amount"], line["unit"] = as_amount(food, e.grams)
             return self._estimated(line, f"The page does not say how much {food.name} it needs. "
                                          f"We estimated {amount_text(line['amount'], line['unit'], self._food(line, food).grams)}") | {"unsaid": True}
-        if e.counted:
-            food.grams_per_piece = neat(e.grams / float(line["amount"]))
-            return self._estimated(line, f"'{quote}': we estimated that one weighs {food.grams_per_piece:g} g")
+        if e.counted and line["unit"] == "piece":  # Later recipes get the weight of a piece only after a person agreed.
+            count, piece = float(line["amount"]), neat(e.grams / float(line["amount"]))
+            line["amount"], line["unit"] = neat(count * piece), "g"
+            line["prep_note"] = ", ".join(filter(None, [line["prep_note"], f"{count:g} piece{'s' * (count != 1)}"]))
+            return self._estimated(line, f"'{quote}': we estimated that one weighs {piece:g} g") | {"piece": piece}
         name = facts["ingredients"][line["facts"][0] - 1]["name"] if line["facts"] else food.name
         line["amount"], line["unit"] = neat(e.grams), "g"
         line["prep_note"] = ", ".join(filter(None, [line["prep_note"], measure(line["quotes"][0], name)])) or None
@@ -462,12 +510,21 @@ class Pipeline:
             else:
                 line.update(before)
 
-    async def _compare_nutrition(self, page: dict, foods: list[Food], lines: list[dict], result: Calculated, servings: int | None) -> list[dict]:
+    async def _compare_nutrition(self, page: dict, foods: list[Food], lines: list[dict], result: Calculated, servings: int | None,
+                                 others: list[tuple[float, float]] = ()) -> list[dict]:
         """Many pages give their own numbers. When ours are far away, one of the two is wrong. In a test with 316 pages it was mostly the page,
-        so AI looks at our lines first, and only a line that could explain the difference is worth a question."""
-        page_values, ours = (page.get("kcal"), page.get("protein")), (result.kcal, result.protein_g)
-        if not page_values[0] or page_values[1] is None or ours[0] is None or not far_apart(ours, page_values):
+        so the other sites decide first. If they do not agree with us either, AI looks at our lines, and a line that could explain the difference
+        is worth a question. Numbers that are far away from everything always are."""
+        ours = (result.kcal, result.protein_g)
+        given = (page["kcal"], page["protein"]) if page.get("kcal") and page.get("protein") is not None else None
+        usual = tuple(sorted(values)[len(values) // 2] for values in zip(*others)) if len(others) > 1 else None
+        known = [values for values in (given, usual) if values]
+        if ours[0] is None or not known or any(not far_apart(ours, values) for values in known):
             return []
+        page_values = known[0]
+        told = f"The page says {page_values[0]:.0f} kcal and {page_values[1]:.0f} g protein for a portion." if given else ""
+        if usual:
+            told = f"{told} Other websites with this dish say about {usual[0]:.0f} kcal and {usual[1]:.0f} g protein.".strip()
 
         def adds(food: Food, grams: float) -> tuple[float, float]:
             return tuple(grams * float(value) / 100 / servings for value in (food.kcal, food.protein_g))
@@ -482,16 +539,18 @@ class Pipeline:
 
         answer = await self._ask(forms.WrongLines, "nutrition", forms.COMPARE_NUTRITION, "\n".join([
             f"Recipe: {page['title']}, {plural(servings, 'portion')}",
-            f"The page says {page_values[0]:.0f} kcal and {page_values[1]:.0f} g protein for a portion. We calculated {ours[0]} kcal and {ours[1]} g protein.", "",
+            f"{told} We calculated {ours[0]} kcal and {ours[1]} g protein.", "",
             *(f"{n}. '{'; '.join(line['quotes'])}' -> {food.name}, {food.grams:.0f} g, adds {adds(food, food.grams)[0]:.0f} kcal and {adds(food, food.grams)[1]:.0f} g protein"
               for n, (food, line) in enumerate(zip(foods, lines), 1))]))
-        found = []
+        found, says = [], " and ".join(f"{who} {values[0]:.0f} kcal and {values[1]:.0f} g" for who, values in (("the page says", given), ("other sites say", usual)) if values)
         for wrong in answer.wrong:
             if 1 <= wrong.line <= len(foods):
                 food, line = foods[wrong.line - 1], lines[wrong.line - 1]
                 if explains(food, wrong):
-                    found.append(problem("nutrition", f"We get {ours[0]} kcal and {ours[1]} g protein, the page says {page_values[0]:.0f} and {page_values[1]:.0f} g. "
+                    found.append(problem("nutrition", f"We get {ours[0]} kcal and {ours[1]} g protein, {says}. "
                                                       f"'{line['quotes'][0]}' counts as {food.grams:.0f} g {food.name}. {wrong.why}"))
+        if not found and usual and all(not 0.4 <= ours[0] / values[0] <= 2.5 for values in known):
+            found.append(problem("nutrition", f"We get {ours[0]} kcal and {ours[1]} g protein, {says}. Check the amounts and the {plural(servings, 'portion')}"))
         return found[:2]
 
     async def _ingredients(self, db: AsyncSession, facts: dict) -> tuple[list[Ingredient], list[dict], list[dict]]:
@@ -501,8 +560,11 @@ class Pipeline:
         every = (await db.execute(select(Ingredient).order_by(Ingredient.name))).scalars().all()
         names = Names.build((i, i.name, i.aliases) for i in every)
         found, wanted, empty = {}, [], {}
+        quoted = [fact["quote"] for fact in facts["ingredients"]]
         for fact in facts["ingredients"]:
-            name, known = fact["name"], names.find(fact["name"]) or names.find(without_amount(fact["quote"]))
+            name, known = fact["name"], names.find(fact["name"])
+            if known is None and quoted.count(fact["quote"]) == 1:  # In "avocado, jalapeno and cheese" the line would say avocado for the cheese.
+                known = names.find(without_amount(fact["quote"]))
             name, known = in_this_line(names, name, known, fact)
             if known and known.kcal is None and not known.confirmed:  # An earlier run found no values. Maybe there is a better match now.
                 empty[name], known = known, None
@@ -538,7 +600,8 @@ class Pipeline:
                           "fdc_id": food.fdc_id, "matched_to": f"Closest: {food.name}"} if food else {}
                 if values and not values["grams_per_ml"]:
                     values["grams_per_ml"] = usual_density(name.lower(), guess.food_group)
-                about = {"food_group": guess.food_group, "contains_meat": guess.contains_meat, "allergens": sorted(set(guess.allergens))} if guess else {}
+                about = {"food_group": guess.food_group, "contains_meat": guess.contains_meat} if guess else {}
+                about["allergens"] = sorted({*(guess.allergens if guess else []), *allergens_in(name)})  # AI forgets some, so code adds the obvious ones.
                 try:
                     old = empty.get(name)
                     new_id = await IngredientService(db).save(old and old.id, {
@@ -559,9 +622,11 @@ class Pipeline:
         return set(guess.allergens) - {"sulphites"} == set(ours.allergens) - {"sulphites"} and (kind or added)
 
     @staticmethod
-    def _line(ingredient: Ingredient, amount: float | None, unit: str | None, prep: str | None, quote: str, facts: list[int]) -> dict:
-        aside = ON_THE_SIDE.search(quote)
-        if re.search(r"\boptional\b", quote, re.I) and "optional" not in (prep or "").lower():
+    def _line(ingredient: Ingredient, amount: float | None, unit: str | None, prep: str | None, quote: str, facts: list[int], heading: str = "") -> dict:
+        """The heading above a line counts too: "Gravy (optional)" makes all its lines optional."""
+        said = f"{quote} {heading}"
+        aside = ON_THE_SIDE.search(said)
+        if re.search(r"\boptional\b", said, re.I) and "optional" not in (prep or "").lower():
             prep = f"{prep}, optional" if prep else "optional"
         elif amount is None and aside and not ON_THE_SIDE.search(prep or ""):
             prep = f"{prep}, {aside[1].lower()}" if prep else aside[1].lower()
@@ -602,24 +667,18 @@ class Pipeline:
     def _lines(self, facts: dict, known: list[Ingredient]) -> list[dict]:
         lines: dict[str, dict] = {}
         for index, (fact, ingredient) in enumerate(zip(facts["ingredients"], known), 1):
-            new = self._line(ingredient, *self._weighed(fact, ingredient), fact["quote"], [index])
+            new = self._line(ingredient, *self._weighed(fact, ingredient), fact["quote"], [index], fact.get("group", ""))
+            new["parts"] = [{"fact": index, "amount": new["amount"], "unit": new["unit"]}]
             old = lines.setdefault(new["ingredient_id"], new)
             if old is new:
                 continue
-            # The same food twice, such as oil for the pan and for the sauce, becomes one line.
-            old["quotes"].append(fact["quote"])
-            old["facts"].append(index)
-            if old["amount"] is None:
-                old["amount"], old["unit"] = new["amount"], new["unit"]
-            elif new["amount"] is not None and old["unit"] == new["unit"]:
-                old["amount"] = round(old["amount"] + new["amount"], 2)
-            elif new["amount"] is not None and {old["unit"], new["unit"]} <= ML.keys():
-                old["amount"], old["unit"] = round(old["amount"] * ML[old["unit"]] + new["amount"] * ML[new["unit"]], 1), "ml"
-            elif new["amount"] is not None:
-                foods = [Food(ingredient.name, a, u, grams_per_piece=ingredient.grams_per_piece, grams_per_ml=ingredient.grams_per_ml)
-                         for a, u in ((old["amount"], old["unit"]), (new["amount"], new["unit"]))]
-                grams = [food.grams for food in foods]
-                old["amount"], old["unit"] = (round(sum(grams)), "g") if None not in grams else (None, None)
+            # The same food twice, such as oil for the pan and for the sauce, becomes one line. The cards still need both amounts.
+            for key in ("quotes", "facts", "parts"):
+                old[key] += new[key]
+            both = [(line["amount"], line["unit"]) if line["amount"] is not None else None for line in (old, new)]
+            old["amount"], old["unit"] = add(*both, measured(ingredient)) or (None, None)
+            if ON_THE_SIDE.search(old["prep_note"] or "") and not ON_THE_SIDE.search(new["prep_note"] or ""):  # Only one of them is optional.
+                old["prep_note"] = ", ".join(note for note in old["prep_note"].split(", ") if not ON_THE_SIDE.search(note)) or new["prep_note"]
         return list(lines.values())
 
     # 7. Write cards
@@ -639,9 +698,16 @@ class Pipeline:
             return (f"{number}. {step['quote']}" + (f"\n   Placeholders: {', '.join(marks)}" if marks else "")
                     + (f"\n   Done when: {step['done_when']}" if step["done_when"] else ""))
 
+        twice = Counter(i["name"].lower() for i in facts["ingredients"])
+
+        def ingredient(number: int, fact: dict) -> str:
+            line = f"{number}. {name(number, fact)}" + (" (optional)" if re.search(r"\boptional\b", fact["quote"], re.I) else "")
+            waits = ", ".join(f"{{{slot['id']}}} = {slot['label']}" for slot in fact.get("times", []))  # Such as noodles that have to soak first.
+            return line + (f" (the line '{fact['quote']}')" if waits or twice[fact["name"].lower()] > 1 else "") + (f"\n   Placeholders: {waits}" if waits else "")
+
         prompt = "\n".join([
             f"Dish: {item.name}", "", "Ingredients:",
-            *(f"{n}. {name(n, i)}" + (" (optional)" if re.search(r"\boptional\b", i["quote"], re.I) else "") for n, i in enumerate(facts["ingredients"], 1)),
+            *with_headings([(i.get("group", ""), ingredient(n, i)) for n, i in enumerate(facts["ingredients"], 1)]),
             *([f"Optional extras without a number: {', '.join(extras)}"] if extras else []),
             "", "Steps of the source:", *(fact_line(n, step) for n, step in enumerate(facts["steps"], 1))])
         if item.wish and (last := item.results.get("last_draft")):
@@ -663,10 +729,10 @@ class Pipeline:
             ingredients = {str(i.id): i for i in (await db.execute(select(Ingredient).where(Ingredient.id.in_(ids)))).scalars()}
         best, corrected = None, 0
         for attempt in range(CORRECTIONS + 1):
-            made, problems = await self._check_cards(draft, facts, lines, techniques, ingredients)
+            made, problems, unsafe = await self._check_cards(draft, facts, lines, techniques, ingredients)
             if best and len(problems) >= len(best[2]):
                 break  # It did not help, and the same question gets the same answer.
-            best, corrected = (draft, made, problems), attempt
+            best, corrected = (draft, made, problems, unsafe), attempt
             if not problems or attempt == CORRECTIONS:
                 break
             try:
@@ -675,7 +741,9 @@ class Pipeline:
                     "A careful reader found these mistakes. Correct them and leave everything else as it is:", *(f"- {p['text']}" for p in problems)]))
             except AIBadAnswer:
                 break
-        draft, made, problems = best
+        draft, made, problems, unsafe = best
+        # "Every ingredient is used in a step" is checked again after every change, so it is not a problem of its own.
+        problems = [p for p in problems if not p.pop("unused", False)] + unsafe  # AI never gets the last ones. It would start to cook sushi.
         on_cards = {i for card in made for i in card["ingredients"]}
         text = plural(len(problems), "problem") if problems else "All ingredients, times and temperatures are used"
         return {"text": text + (f", after {plural(corrected, 'correction')}" if corrected else ""), "cards": made, "problems": problems, "draft": draft.model_dump(),
@@ -683,17 +751,20 @@ class Pipeline:
                 "unused": [line["ingredient_id"] for line in lines if not line["facts"] and line["ingredient_id"] not in on_cards]}
 
     async def _check_cards(self, draft: forms.CardsDraft, facts: dict, lines: list[dict], techniques: list[Technique],
-                           ingredients: dict[str, Ingredient]) -> tuple[list[dict], list[dict]]:
-        """The finished cards, and what is wrong with them."""
+                           ingredients: dict[str, Ingredient]) -> tuple[list[dict], list[dict], list[dict]]:
+        """The finished cards, what is wrong with them, and what could be unsafe to eat."""
         problems, slots = card_problems(draft, facts), slots_of(facts)
-        raw = {line["ingredient_id"] for line in lines if rule_for(line["name"], ingredients[line["ingredient_id"]].food_group)}
+        raw = {line["ingredient_id"] for line in lines if rule_for(line["name"], ingredients[line["ingredient_id"]].food_group, line["quotes"][0])}
+        amounts = self._card_amounts(draft, facts, lines, ingredients)
         line_of = {fact: line for line in lines for fact in line["facts"]}
         cards = []
-        for card in draft.cards:
+        for card, needs in zip(draft.cards, amounts):
             sources = [facts["steps"][n - 1] for n in card.from_steps if 1 <= n <= len(facts["steps"])]
             text = f"{card.title} {card.text}"
-            times = [slots[m]["value"] for m in re.findall(r"\{(t\d+)\}", f"{text} {card.done_when or ''}") if m in slots]
-            times = [t for t in times if t <= LONGEST_TIMER]  # "Keeps for 3 days" is not a timer.
+            times = [slots[m] for m in re.findall(r"\{(t\d+)\}", f"{text} {card.done_when or ''}") if m in slots]
+            times = [t for t in times if t["value"] <= LONGEST_TIMER]  # "Keeps for 3 days" is not a timer.
+            # "1 hour, or up to 8 hours" is 1 hour, and "you can also chill it overnight" needs no timer.
+            times = [t["value"] for t in [t for t in times if t.get("needed", True)] or [t for t in times if t["value"] <= 3600]]
             words = plain(" ".join([card.text, *(s["quote"] for s in sources)]))
             technique = next((t for t in techniques if any(re.search(rf"\b{re.escape(w)}", words) for w in t.words)), None)
             has_cue = any(s["done_when"] for s in sources)
@@ -702,15 +773,15 @@ class Pipeline:
             cards.append({
                 "title": fill_in(card.title, slots).rstrip("."), "instruction": fill_in(card.text, slots), "done_when": done,
                 "done_from": "page" if done else None, "duration_seconds": max(times) if times else None,
-                "technique_id": str(technique.id) if technique else None, "ingredients": list(dict.fromkeys(used)), "quotes": [s["quote"] for s in sources],
+                "technique_id": str(technique.id) if technique else None, "ingredients": list(dict.fromkeys(used)), "amounts": needs, "quotes": [s["quote"] for s in sources],
             })
             # What a technique says about "done" is about food in the pan, not about an empty oven. For meat and fish the safety table is better.
             if (not done and technique and technique.done_when and used and not raw & set(used) and not PREHEAT.search(text)
                     and any(w in plain(card.text) for w in technique.words)):
                 cards[-1] |= {"done_when": technique.done_when, "done_from": "technique"}
-        # Only these are compared with the page. The others come from our own lists.
-        from_page = [c["done_when"] if c["done_from"] == "page" else None for c in cards]
-        self._add_safety(cards, lines, ingredients)
+        # Only what comes from the page is compared with it, and not what our own lists add or replace.
+        ours = "\n".join(f"Card {n}: {c['title']}. {c['instruction']}" + (f" Done when: {c['done_when']}" if c["done_from"] == "page" else "") for n, c in enumerate(cards, 1))
+        unsafe = self._add_safety(cards, lines, ingredients, heated=is_heated(facts))
         # What only a step names goes to the card that names it.
         for line in lines:
             if not line["facts"]:
@@ -718,42 +789,74 @@ class Pipeline:
                 target = next((c for c in cards if words & set(tokens(f"{c['title']} {c['instruction']}"))), None)
                 if target or "optional" not in (line["prep_note"] or ""):
                     (target or cards[0])["ingredients"].append(line["ingredient_id"])
+                    (target or cards[0])["amounts"][line["ingredient_id"]] = [line["amount"], line["unit"]]
 
-        listed = "\n".join(f"- {i['quote']}" for i in facts["ingredients"])
+        listed = "\n".join(with_headings([(i.get("group", ""), f"- {i['quote']}") for i in facts["ingredients"]]))
         page = "\n".join(f"{n}. {s['quote']}" for n, s in enumerate(facts["steps"], 1))
-        ours = "\n".join(f"Card {n}: {c['title']}. {c['instruction']}" + (f" Done when: {cue}" if cue else "")
-                         for n, (c, cue) in enumerate(zip(cards, from_page), 1))
         try:
             answer = await self._ask(forms.Differences, "compare", forms.COMPARE, f"Source recipe:\n{listed}\n\n{page}\n\nOur cards:\n{ours}")
             problems += real_differences(answer, listed, page)
         except AIBadAnswer:
             problems.append(problem("compare", "AI could not compare the cards with the page. Read them carefully"))
-        return cards, problems
+        return cards, problems, unsafe
 
     @staticmethod
-    def _add_safety(cards: list[dict], lines: list[dict], ingredients: dict[str, Ingredient]) -> None:
-        """The card where raw meat or fish gets done says when it is safe to eat. A lower temperature from the page is replaced."""
+    def _card_amounts(draft: forms.CardsDraft, facts: dict, lines: list[dict], ingredients: dict[str, Ingredient]) -> list[dict[str, list]]:
+        """For every card: how much of each ingredient it needs. An ingredient without an amount here is only named on the card."""
+        quotes, result = [s["quote"] for s in facts["steps"]], [{} for _ in draft.cards]
         for line in lines:
             ingredient = ingredients[line["ingredient_id"]]
-            rule = rule_for(ingredient.name, ingredient.food_group, " ".join(line["quotes"]))
+            parts = [(p["fact"], whole((p["amount"], p["unit"]))) for p in line.get("parts", [])]
+            before = None
+            for _, part in parts:
+                before = add(before, part, measured(ingredient))
+            now = whole((line["amount"], line["unit"]))
+            if "with bones)" in (line["prep_note"] or ""):
+                continue  # Our weight is without them, and that is not what lies in the pan.
+            for number, part in parts:
+                fact = facts["ingredients"][number - 1]
+                on = [i for i, card in enumerate(draft.cards) if number in card.ingredients]
+                others = [f["name"] for n, f in enumerate(facts["ingredients"], 1) if n not in line["facts"]]
+                shares = share_out(fit(part, before, now), fact["quote"], measured(ingredient, fact["name"]),
+                                   [draft.cards[i].from_steps for i in on], quotes, others)
+                for i, share in zip(on, shares):
+                    if share:
+                        have = result[i].get(line["ingredient_id"])
+                        both = add(tuple(have) if have else None, share, measured(ingredient))
+                        result[i][line["ingredient_id"]] = list(both) if both else None
+        return [{key: value for key, value in card.items() if value} for card in result]
+
+    @staticmethod
+    def _add_safety(cards: list[dict], lines: list[dict], ingredients: dict[str, Ingredient], heated: bool = True) -> list[dict]:
+        """The card where raw meat or fish gets done says when it is safe to eat. A lower temperature from the page is replaced.
+        What no card cooks is a question for a person: it can be sushi, or a mistake."""
+        problems = []
+        for line in lines:
+            ingredient, quotes = ingredients[line["ingredient_id"]], " ".join(line["quotes"])
+            if ingredient.food_group == "egg" and not heated and not re.search(r"boiled|cooked|pasteuri[sz]ed", f"{ingredient.name} {quotes}", re.I):
+                problems.append(problem("safety", f"Nothing is heated, so the {ingredient.name} stays raw. Check that it is safe to eat like this"))
+            rule = rule_for(ingredient.name, ingredient.food_group, quotes)
             if not rule:
                 continue
             name = f"{ingredient.name} {family(ingredient.name, ingredient.food_group)}"
-            using = [c for c in cards if str(ingredient.id) in c["ingredients"] or mentions(c["instruction"], name)]
-            if not using:
+            using = [i for i, c in enumerate(cards) if str(ingredient.id) in c["ingredients"] or mentions(c["instruction"], name)]
+            hot = cooking_cards(cards, using, name)
+            if not hot:
+                if stays_raw(ingredient.name, ingredient.food_group, quotes) and "optional" not in (line.get("prep_note") or ""):
+                    problems.append(problem("safety", f"No card cooks the {ingredient.name}. Check that it is safe to eat like this"))
                 continue
-            measured = [c for c in using if inside(c["done_when"])]
-            cooking = [c for c in using if c["duration_seconds"] or HEAT.search(c["instruction"])]
-            cooking = [c for c in cooking if not REHEATED.search(c["done_when"] or "")] or cooking
+            measured = [c for c in hot if inside(c["done_when"])]
+            cooking = [c for c in hot if not REHEATED.search(c["done_when"] or "")] or hot
             told = [c for c in cooking if c["done_from"] == "page" and DONE.search(c["done_when"]) and mentions(c["done_when"], name)]
-            card = (measured or told or cooking or using)[-1]
-            for c in using:
+            card = (measured or told or cooking)[-1]
+            for c in [cards[i] for i in using] + hot:
                 if (low := inside(c["instruction"])) and low < rule[0]:
-                    c["instruction"] = re.sub(rf"\b{low} °C", f"{rule[0]} °C", c["instruction"])
+                    c["instruction"] = raise_low(c["instruction"], rule[0])
             before, card["done_when"] = card["done_when"], add_cue(card["done_when"], *rule)
             if card["done_when"] != before:
                 kept = card["done_when"] != rule[1]
                 card["done_from"] = f"{card['done_from']} and safety table" if kept else "safety table"
+        return problems
 
     # 9. Find photos
     async def photos(self, item: ImportItem) -> dict:
@@ -786,24 +889,26 @@ class Pipeline:
     async def save_recipe(self, item: ImportItem, by: str) -> None:
         """Makes the draft, or replaces only the steps when a person asked for a change."""
         results = item.results
-        facts, cards = results["check"]["facts"], results["cards"]["cards"]
+        facts, cards = {**results["check"]["facts"], **results["match"].get("details", {})}, results["cards"]["cards"]
         lines = [line for line in results["match"]["lines"] if line["ingredient_id"] not in results["cards"].get("unused", [])]
         draft, page = final_draft(results), results["base"]["page"]
         steps = [{**{k: c[k] for k in ("title", "instruction", "done_when", "duration_seconds", "technique_id")},
-                  "ingredients": [{"ingredient_id": i} for i in c["ingredients"]]} for c in cards]
+                  "ingredients": [{"ingredient_id": i, **dict(zip(("amount", "unit"), c.get("amounts", {}).get(i, ())))} for i in c["ingredients"]]} for c in cards]
         videos = results.get("videos", {}).get("found", [])
         async with self.sessions() as db, self.admin_sessions() as admin_db:
             service = RecipeService(db, admin_db)
             if item.recipe_id:
                 data = as_input(await service.repository.get(item.recipe_id)).model_dump(mode="json")
-                listed = {line["ingredient_id"] for line in data["ingredients"]}
+                listed, ours = ({line["ingredient_id"]: (line["amount"], line["unit"]) for line in rows} for rows in (data["ingredients"], lines))
                 for step in steps:
                     step["ingredients"] = [i for i in step["ingredients"] if i["ingredient_id"] in listed]
+                    for i in step["ingredients"]:  # A person may have changed the amount on the list.
+                        part = fit((i["amount"], i["unit"]) if i.get("amount") else None, *(whole(rows.get(i["ingredient_id"])) for rows in (ours, listed)))
+                        i["amount"], i["unit"] = part or (None, None)
                 await service.save(item.recipe_id, RecipeInput.model_validate({**data, "steps": steps, "videos": data["videos"] or videos}), by=by, why="Changed by AI")
                 return
             source = page_text(page).lower()
-            heated = HEAT.search(" ".join(s["quote"] for s in facts["steps"])) or any(s["temperatures"] for s in facts["steps"])
-            fits = {"one_pan": True, "air_fryer": bool(re.search(r"air[ -]?fr", source)), "no_cook": not heated}
+            fits = {"one_pan": True, "air_fryer": bool(re.search(r"air[ -]?fr", source)), "no_cook": not is_heated(facts)}
             hard = (len(lines) > 12) + (len(facts["steps"]) > 7) + ((facts["minutes"] or 0) > 60) + ((facts["minutes"] or 0) > 150)
             title = draft["dish"] if (item.link and not item.pasted_text) and same_name(draft["dish"], page["title"]) else item.name
             data = RecipeInput.model_validate({

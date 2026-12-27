@@ -8,6 +8,8 @@ from domain.recipes.units import UNITS
 from domain.taxonomy import DIFFICULTIES, MEAL_TYPES, METHODS, OCCASIONS, SKILLS
 
 LONGEST_TIMER = 172_800  # Two days, in seconds.
+MOST_MINUTES = 7 * 24 * 60
+MOST_PORTIONS = 200  # Cookies are counted one by one.
 
 
 def known(values: list[str], allowed: dict) -> list[str]:
@@ -25,7 +27,7 @@ class IngredientLine(BaseModel):
 
 class StepIngredientLine(BaseModel):
     ingredient_id: UUID
-    # Only when a step uses a part of the ingredient.
+    # How much this step needs. Empty means that the app only shows the name, for example because an earlier step used it all.
     amount: float | None = Field(None, gt=0, le=100_000)
     unit: Literal[UNITS] | None = None
 
@@ -55,8 +57,8 @@ class RecipeInput(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     description: str | None = None
     difficulty_level: str | None = None
-    duration_minutes: int | None = Field(None, ge=1, le=2880)
-    servings: int | None = Field(None, ge=1, le=50)
+    duration_minutes: int | None = Field(None, ge=1, le=MOST_MINUTES)
+    servings: int | None = Field(None, ge=1, le=MOST_PORTIONS)
     meal_type: str | None = None
     methods: list[str] = []
     occasions: list[str] = []

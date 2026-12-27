@@ -5,6 +5,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domain.exceptions import InvalidInputError
+from domain.recipes.card_amounts import fit
 from domain.recipes.models import RecipeInput
 from domain.recipes.rules import Calculated, publish_checks
 from domain.recipes.skills import skills_of
@@ -18,15 +19,39 @@ def as_input(recipe: Recipe) -> RecipeInput:
     def lines(rows, *fields):
         return [{field: getattr(row, field) for field in fields} for row in rows]
 
+    place = {line.ingredient_id: line.sort_order for line in recipe.ingredients}  # On a step they have the same order as on the list.
     return RecipeInput(
         **{field: getattr(recipe, field) for field in RecipeInput.model_fields.keys() - LINES},
         ingredients=lines(sorted(recipe.ingredients, key=lambda i: i.sort_order), "ingredient_id", "amount", "unit", "prep_note"),
         steps=[{**lines([step], "id", "instruction", "done_when", "duration_seconds", "technique_id", "image_url", "image_is_ai")[0],
-                "title": step.title or "", "ingredients": lines(step.ingredients, "ingredient_id", "amount", "unit")}
+                "title": step.title or "", "ingredients": lines(sorted(step.ingredients, key=lambda i: place.get(i.ingredient_id, len(place))), "ingredient_id", "amount", "unit")}
                for step in sorted(recipe.steps, key=lambda s: s.step_number)],
         videos=lines(sorted(recipe.videos, key=lambda v: v.sort_order),
                      "youtube_id", "title", "channel", "thumbnail_url", "start_seconds", "note"),
     )
+
+
+def follow_list(before: RecipeInput, data: RecipeInput) -> RecipeInput:
+    """When only the ingredient list got another amount, the amounts on the steps change with it. Steps that a person changed too stay as they are."""
+    def amount(line) -> tuple[float, str] | None:
+        return (float(line.amount), line.unit) if line.amount and line.unit else None
+
+    def on_steps(recipe: RecipeInput) -> dict[UUID, list]:
+        parts: dict[UUID, list] = {}
+        for step in recipe.steps:
+            for line in step.ingredients:
+                parts.setdefault(line.ingredient_id, []).append(amount(line))
+        return parts
+
+    old, new = ({line.ingredient_id: amount(line) for line in recipe.ingredients} for recipe in (before, data))
+    was, now = on_steps(before), on_steps(data)
+    follow = {key for key in old.keys() & new.keys() if old[key] != new[key] and was.get(key) == now.get(key)}
+    if not follow:
+        return data
+    data = data.model_copy(deep=True)
+    for line in (line for step in data.steps for line in step.ingredients if line.ingredient_id in follow):
+        line.amount, line.unit = fit(amount(line), old[line.ingredient_id], new[line.ingredient_id]) or (None, None)
+    return data
 
 
 def list_row(recipe: Recipe) -> dict:
@@ -72,7 +97,7 @@ class RecipeService:
         return await self.detail(recipe_id)
 
     async def _write(self, recipe: Recipe, data: RecipeInput, by: str, why: str) -> None:
-        await self.repository.write(recipe, data)
+        await self.repository.write(recipe, follow_list(as_input(recipe), data))
         recipe = await self.repository.get(recipe.id)
         self._calculate(recipe)
         recipe.updated_at = datetime.now(timezone.utc)
@@ -83,16 +108,24 @@ class RecipeService:
         # First the recipe: an extra version without a change would be confusing, a missing one is not.
         await self.db.commit()
         self.admin_db.add(RecipeVersion(recipe_id=recipe.id, data=as_input(recipe).model_dump(mode="json"), created_by=by, why=why))
-        await self._answer_estimates(recipe)
+        await self._answer_questions(recipe)
         await self.admin_db.commit()
 
-    async def _answer_estimates(self, recipe: Recipe) -> None:
-        """Who changes an estimated amount in the editor has seen it, so Review does not ask about it any more."""
+    async def _answer_questions(self, recipe: Recipe) -> None:
+        """Who changes an estimate or a card in the editor has seen it, so Review does not ask about it any more."""
         now = {str(line.ingredient_id): (float(line.amount or 0), line.unit) for line in recipe.ingredients}
+        details = {"servings": recipe.servings, "minutes": recipe.duration_minutes}
+        texts = {(step.title, step.instruction, step.done_when) for step in recipe.steps}
         for item in (await self.admin_db.execute(select(ImportItem).where(ImportItem.recipe_id == recipe.id, ImportItem.status == "review"))).scalars():
-            changed = {p["key"] for p in item.problems if p["check"] == "estimate" and now.get(p["ingredient_id"]) != (float(p["amount"] or 0), p["unit"])}
-            if changed:
-                item.problems = [{**p, "solved": p["solved"] or p["key"] in changed} for p in item.problems]
+            cards = {number: (c["title"], c["instruction"], c["done_when"]) for number, c in enumerate(item.results["cards"]["cards"], 1)}
+
+            def answered(p: dict) -> bool:
+                if p["check"] == "estimate":
+                    return details[p["field"]] != p["value"] if "field" in p else now.get(p["ingredient_id"]) != (float(p["amount"] or 0), p["unit"])
+                return p.get("card") in cards and cards[p["card"]] not in texts
+
+            if any(answered(p) for p in item.problems if not p["solved"]):
+                item.problems = [{**p, "solved": p["solved"] or answered(p)} for p in item.problems]
 
     @staticmethod
     def _calculate(recipe: Recipe) -> Calculated:
