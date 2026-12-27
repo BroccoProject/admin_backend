@@ -3,12 +3,16 @@ import re
 from dataclasses import dataclass, field
 
 from domain.recipes.card_amounts import Food as Measured, convert
+from domain.recipes.matching import tokens
+from domain.recipes.safety import missing_cue
 from domain.recipes.units import to_grams
 from domain.taxonomy import ALLERGENS, METHODS, OCCASIONS, OPTIONS
 
 HIGH_PROTEIN_GRAMS = 30
 HIGH_PROTEIN_SHARE = 0.20  # of the energy, so a huge fatty meal does not count
 FEW_INGREDIENTS = 6
+USUAL_KCAL = (40, 1000)  # For a portion. Review asks about anything else.
+MOST_KCAL = 2000  # Nobody eats that much at once, so an amount or the number of portions is wrong.
 # These may be listed without an amount ("salt to taste").
 WITHOUT_AMOUNT = {"spice", "fat"}
 # So may a lemon wedge next to the plate. It is too little to count.
@@ -20,6 +24,20 @@ PROTEIN_NAMES = {
     "pulse": [("tofu", "tofu"), ("tempeh", "tofu"), ("", "pulses")],
     "fish": [("", "fish")], "seafood": [("", "seafood")], "egg": [("", "eggs")], "dairy": [("", "dairy")], "nut_seed": [("", "nuts")],
 }
+
+
+def has_meat(food_group: str | None, allergens: list[str], marked: bool) -> bool:
+    """Meat and fish are never "Meat-free", also when nobody marked them. The mark is for the rest, such as chicken stock."""
+    return marked or food_group in ("meat", "poultry", "fish", "seafood") or bool({"fish", "shellfish", "molluscs"} & set(allergens))
+
+
+def family(name: str, group: str | None) -> str:
+    """A wider name, so chicken thighs and chicken breast, or spaghetti and pasta, count as the same main ingredient."""
+    for word, kind in PROTEIN_NAMES.get(group or "", []) if group in ("poultry", "meat") else []:
+        if word in name:
+            return kind
+    last = tokens(name)[-1] if tokens(name) else name
+    return {"spaghetti": "pasta", "sheet": "pasta"}.get(last, last)
 
 
 @dataclass
@@ -99,7 +117,7 @@ def calculate(foods: list[Food], servings: int | None, minutes: int | None, meth
         "under_30": bool(minutes) and minutes <= 30,
         "few_ingredients": 0 < sum(not food.is_pantry and "optional" not in (food.prep_note or "") for food in foods) <= FEW_INGREDIENTS,
         "high_protein": bool(kcal) and protein >= HIGH_PROTEIN_GRAMS and protein * 4 >= kcal * HIGH_PROTEIN_SHARE,
-        "meat_free": bool(foods) and not any(food.contains_meat for food in foods),
+        "meat_free": bool(foods) and not any(has_meat(food.food_group, food.allergens, food.contains_meat) for food in foods),
         **{key: key in methods for key in METHODS},
         **{key: key in occasions for key in OCCASIONS},
     }
@@ -109,8 +127,9 @@ def calculate(foods: list[Food], servings: int | None, minutes: int | None, meth
     )
 
 
-def contains(allergens: list[str]) -> str:
-    return f"contains {', '.join(ALLERGENS.get(a, a).lower() for a in allergens)}" if allergens else "no allergens"
+def contains(food: Food) -> str:
+    meat = "meat or fish, " if has_meat(food.food_group, food.allergens, food.contains_meat) else ""
+    return meat + (f"contains {', '.join(ALLERGENS.get(a, a).lower() for a in food.allergens)}" if food.allergens else "no allergens")
 
 
 def overused(recipe) -> list[str]:
@@ -125,22 +144,41 @@ def overused(recipe) -> list[str]:
     return found
 
 
+def too_long(steps: list, minutes: int | None) -> str:
+    """A timer cannot run longer than the whole recipe. Several timers can run at the same time, so their sum proves nothing."""
+    number, longest = max(((n, (s.duration_seconds or 0) / 60) for n, s in enumerate(steps, 1)), key=lambda s: s[1], default=(0, 0))
+    return f"Step {number} has a timer for {longest:g} minutes, but the recipe takes {minutes} minutes" if minutes and longest > minutes else ""
+
+
+def unsafe(steps: list, foods: list[Food], own: bool) -> list[str]:
+    """Meat and fish for which no step says how to see that they are done. For imports code writes it, but people can delete it."""
+    cards = [{"title": s.title or "", "instruction": s.instruction or "", "done_when": s.done_when or "", "duration_seconds": s.duration_seconds,
+              "names": {row.ingredient.name for row in s.ingredients}} for s in steps]
+    found = [(f, missing_cue(f.name, f.food_group, f.prep_note or "", family(f.name, f.food_group), cards, own)) for f in foods]
+    return [f"No step says when the {f.name} is safe to eat. Add to 'Done when': {sentence}" for f, sentence in found if sentence]
+
+
 def publish_checks(recipe, foods: list[Food], problems: list[str], used: set[str]) -> list[dict]:
     """What has to be right before people see the recipe. "used" holds the names of ingredients that a step mentions."""
-    unconfirmed = [f"{f.name} ({float(f.kcal):.0f} kcal and {float(f.protein_g):.0f} g protein in 100 g, {contains(f.allergens)})" if f.has_values else f.name
+    unconfirmed = [f"{f.name} ({float(f.kcal):.0f} kcal and {float(f.protein_g):.0f} g protein in 100 g, {contains(f)})" if f.has_values else f.name
                    for f in foods if not f.confirmed]
     unused = [f.name for f in foods if f.name not in used]
     own_photo = (recipe.image_url or "").startswith("/media/") and not recipe.image_source_url
-    empty_steps = [str(i) for i, s in enumerate(recipe.steps, 1) if not (s.title and s.instruction)]
+    steps = sorted(recipe.steps, key=lambda s: s.step_number)
+    empty_steps = [str(i) for i, s in enumerate(steps, 1) if not (s.title and s.instruction)]
     missing = [name for name, value in (
         ("name", recipe.title), ("description", recipe.description), ("time", recipe.duration_minutes), ("portions", recipe.servings),
-        ("difficulty", recipe.difficulty_level), ("kind of meal", recipe.meal_type), ("a skill", recipe.skills),
+        ("difficulty", recipe.difficulty_level), ("kind of meal", recipe.meal_type),
     ) if not value]
     checks = [
         ("details", "All details are filled in", f"Missing: {', '.join(missing)}" if missing else ""),
         ("steps", "At least 2 steps, each with a title and text",
-         f"Step {', '.join(empty_steps)} is not finished" if empty_steps else "" if len(recipe.steps) > 1 else "There are too few steps"),
+         f"Step {', '.join(empty_steps)} is not finished" if empty_steps else "" if len(steps) > 1 else "There are too few steps"),
+        ("time", "The total time is long enough for every timer", too_long(steps, recipe.duration_minutes)),
+        ("safe", "The steps say when meat and fish are safe to eat", "; ".join(unsafe(steps, foods, recipe.origin == "own"))),
         ("nutrition", "Nutrition can be calculated", "; ".join(problems)),
+        ("energy", f"A portion has at most {MOST_KCAL} kcal",
+         f"A portion has {recipe.kcal} kcal. Check the amounts and the number of portions" if (recipe.kcal or 0) > MOST_KCAL else ""),
         ("confirmed", "All ingredients are confirmed", f"Not confirmed: {', '.join(unconfirmed)}" if unconfirmed else ""),
         ("used", "Every ingredient is used in a step", f"Not used: {', '.join(unused)}" if unused else ""),
         ("amounts", "The steps use no more than the list has", "; ".join(overused(recipe))),

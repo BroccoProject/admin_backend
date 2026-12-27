@@ -5,7 +5,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domain.exceptions import InvalidInputError
 from domain.recipes.matching import tokens
-from infrastructure.database.models import Ingredient, RecipeIngredient, StepIngredient
+from domain.recipes.rules import has_meat
+from infrastructure.database.models import Ingredient, Recipe, RecipeIngredient, StepIngredient
 from services.ingredients.foods import StartingIngredient, starting_ingredients
 from services.recipes.recalculate import recalculate_recipes
 
@@ -37,11 +38,21 @@ class IngredientService:
         row = await self.db.get(Ingredient, ingredient_id) if ingredient_id else Ingredient()
         if row is None:
             raise InvalidInputError("This ingredient does not exist any more.")
+        if data.get("confirmed") and not data.get("food_group", row.food_group):
+            raise InvalidInputError(f"Choose a food group for {name}. Without it nobody notices raw meat or fish.")
+        published = (await self.db.execute(select(Recipe).where(
+            Recipe.status == "published", Recipe.ingredients.any(RecipeIngredient.ingredient_id == ingredient_id)).order_by(Recipe.title))).scalars().all() if ingredient_id else []
+        confirmed, complete = row.confirmed, [recipe for recipe in published if recipe.kcal is not None]
         self.db.add(row)
         for key, value in data.items():
             setattr(row, key, value)
+        row.contains_meat = has_meat(row.food_group, row.allergens or [], bool(row.contains_meat))
         await self.db.flush()
         await recalculate_recipes(self.db, using=[row.id])
+        # People already cook these, so they cannot lose their nutrition because of a change somewhere else.
+        if broken := [recipe.title for recipe in (published if confirmed and not row.confirmed else [r for r in complete if r.kcal is None])]:
+            await self.db.rollback()
+            raise InvalidInputError(f"Published recipes need the values of {name}: {', '.join(broken)}. Unpublish them first, or keep the ingredient complete and confirmed.")
         await self.db.commit()
         return row.id
 
@@ -58,6 +69,8 @@ class IngredientService:
         for row in rows:
             if None in (row.kcal, row.protein_g, row.carbs_g, row.fat_g):
                 raise InvalidInputError(f"{row.name} has no nutrition values yet.")
+            if not row.food_group:
+                raise InvalidInputError(f"{row.name} has no food group yet. Choose one under Ingredients.")
             row.confirmed = True
         await self.db.commit()
         return len(rows)

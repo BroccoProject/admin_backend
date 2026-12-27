@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domain.exceptions import InvalidInputError
 from domain.recipes.card_amounts import fit
 from domain.recipes.models import RecipeInput
-from domain.recipes.rules import Calculated, publish_checks
+from domain.recipes.rules import USUAL_KCAL, Calculated, publish_checks
 from domain.recipes.skills import skills_of
 from domain.taxonomy import OPTIONS
 from infrastructure.database.models import Category, ImportItem, Ingredient, Recipe, RecipeVersion, RoadmapNode, StepPhoto
@@ -122,6 +122,8 @@ class RecipeService:
             def answered(p: dict) -> bool:
                 if p["check"] == "estimate":
                     return details[p["field"]] != p["value"] if "field" in p else now.get(p["ingredient_id"]) != (float(p["amount"] or 0), p["unit"])
+                if p.get("unusual"):
+                    return recipe.kcal is not None and USUAL_KCAL[0] <= recipe.kcal <= USUAL_KCAL[1]
                 return p.get("card") in cards and cards[p["card"]] not in texts
 
             if any(answered(p) for p in item.problems if not p["solved"]):

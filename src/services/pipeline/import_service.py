@@ -12,13 +12,13 @@ from sqlalchemy.orm import selectinload
 from domain.exceptions import InvalidInputError
 from domain.recipes.matching import dish_words
 from domain.recipes.models import RecipeInput
-from domain.recipes.rules import Food
+from domain.recipes.rules import Food, has_meat
 from domain.taxonomy import OPTIONS
 from infrastructure.ai.base import AIError
 from infrastructure.database.models import AppSetting, ImportBatch, ImportItem, Ingredient, Recipe, RecipeIngredient, RecipeVersion
 from services.ingredients.ingredient_service import IngredientService
 from services.pipeline import forms
-from services.pipeline.checks import CHECKS, FIXABLE
+from services.pipeline.checks import CHECKS, FIXABLE, not_checked, with_timers
 from services.pipeline.photos import Busy, PhotoFinder
 from services.pipeline.pipeline import STEPS, final_draft
 from services.recipes.recalculate import FOOD_FIELDS
@@ -148,6 +148,8 @@ class ImportService:
             results["anyway"] = True
         elif "base" not in results:  # Look for other pages.
             results = {k: v for k, v in results.items() if k in ("anyway", "sites")}
+        elif "cards" in results:  # The recipe could not be saved, so something in these results is wrong. Most AI answers are remembered, so this is quick.
+            results = {k: v for k, v in results.items() if k not in ("check", "match", "write", "cards")}
         item.results, item.status, item.message, item.attempts, item.not_before = results, "waiting", None, 0, None
         await self.admin_db.commit()
 
@@ -192,14 +194,16 @@ class ImportService:
         for p in item.problems:
             if not p["solved"]:
                 open_by_check.setdefault(p["check"], []).append(p["text"])
-        page_minutes = results["check"]["facts"].get("page_minutes")
+        page_minutes, skipped = results["check"]["facts"].get("page_minutes"), not_checked(results)
+        added = page_minutes not in (with_timers(results["check"]["facts"]["minutes"], cards), data.duration_minutes)
         return {
-            "id": item.id, "recipe": recipe, "page_minutes": page_minutes if page_minutes != results["check"]["facts"]["minutes"] else None, "problems": [{**p, "fixable": p["check"] in FIXABLE} for p in item.problems],
+            "id": item.id, "recipe": recipe, "page_minutes": page_minutes if added else None, "problems": [{**p, "fixable": p["check"] in FIXABLE} for p in item.problems],
             "base": {k: results["base"]["page"].get(k) for k in ("url", "site", "title", "kcal", "protein")}, "others": results["base"]["others"],
             "cards": [card(i, s) for i, s in enumerate(data.steps)], "ingredients": [ingredient(line) for line in data.ingredients],
             "photos": results["photos"]["candidates"],
-            "checks": [{"text": text, "by": by, "ok": key not in open_by_check, "problem": "; ".join(open_by_check.get(key, []))}
-                       for key, (text, by) in CHECKS.items()] + [{**{k: c[k] for k in ("text", "ok", "problem")}, "by": "Code"} for c in recipe["checks"]],
+            "checks": [{"text": text, "by": by, "ok": key not in open_by_check, "problem": "; ".join(open_by_check.get(key, [])),
+                        "skipped": skipped.get(key) if key not in open_by_check else None}
+                       for key, (text, by) in CHECKS.items()] + [{**{k: c[k] for k in ("text", "ok", "problem")}, "by": "Code", "skipped": None} for c in recipe["checks"]],
         }
 
     async def solve(self, item_id: UUID, key: str) -> None:
@@ -238,7 +242,8 @@ class ImportService:
                 row["quotes"] += [q for q in line["quotes"] if q not in row["quotes"]]
                 row["recipes"].append(item.name)
         known = {str(i.id): i for i in (await self.db.execute(select(Ingredient).where(Ingredient.id.in_({UUID(key) for key, _ in rows})))).scalars()}
-        return [{**row, **{k: getattr(known[key], k) for k in ("id", "name", "confirmed", "matched_to", "kcal", "protein_g", "allergens", "food_group")}}
+        return [{**row, **{k: getattr(known[key], k) for k in ("id", "name", "confirmed", "matched_to", "kcal", "protein_g", "allergens", "food_group")},
+                 "contains_meat": has_meat(known[key].food_group, known[key].allergens, known[key].contains_meat)}
                 for (key, question), row in rows.items() if question or not known[key].confirmed]
 
     async def find_photos(self, item_id: UUID, words: str) -> None:
@@ -262,13 +267,24 @@ class ImportService:
         data = (await self.recipes.detail(item.recipe_id))["data"]
         await self.recipes.save(item.recipe_id, data.model_copy(update=photo), by=by, why="Other photo")
 
+    async def publish_recipe(self, recipe_id: UUID) -> dict:
+        """From the editor. A dish that is still in Review is published there, so its open questions count here too."""
+        rows = dict((await self.admin_db.execute(select(ImportItem.status, ImportItem.id).where(
+            ImportItem.recipe_id == recipe_id, ImportItem.status.in_(("waiting", "running", "review"))))).all())
+        if rows.keys() & {"waiting", "running"}:
+            raise InvalidInputError("AI is writing the cards of this recipe again. Wait until it is back in Review.")
+        if "review" not in rows:
+            return await self.recipes.set_status(recipe_id, published=True)
+        await self.publish([rows["review"]])
+        return await self.recipes.detail(recipe_id)
+
     async def publish(self, ids: list[UUID]) -> int:
         if len(ids) > 1 and not (await self.settings.settings()).batch_publishing:
             raise InvalidInputError("Publishing several recipes at once is switched off. See Connections and limits.")
         items = [await self._item(item_id) for item_id in ids]
         for item in items:
             if any(not p["solved"] for p in item.problems):
-                raise InvalidInputError(f"{item.name} still has open problems.")
+                raise InvalidInputError(f"{item.name} still has open problems in Review.")
         for item in items:
             await self.recipes.set_status(item.recipe_id, published=True)
             await self._remember_names(item)

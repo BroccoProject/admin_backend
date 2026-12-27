@@ -1,7 +1,7 @@
 """Temperatures at which food is safe, from the official US table at foodsafety.gov. Code adds them, never AI."""
 import re
 
-from domain.recipes.amounts import plain, read_temperature
+from domain.recipes.amounts import TEMPERATURE, plain, read_temperature
 from domain.recipes.matching import tokens
 
 MINCED = ("mince", "ground", "sausage", "burger", "meatball", "bratwurst", "chorizo")
@@ -101,6 +101,27 @@ def add_cue(done_when: str | None, degrees: int, sentence: str) -> str:
 NO_NAME = set("ground white red dark fresh raw lean whole large king tiger boneless skinless bone skin".split())
 # "Chop the garlic" is not about pork chops.
 ALSO_VERBS = {"chop", "mince", "roast", "fillet"}
+
+
+# What people write instead of a temperature.
+SAFE = re.compile(r"\b(?:no|not|no longer|no more|isn't|without(?: any)?) pink\b|\bcooked (?:all the way |right )?through\b|\bjuices? (?:run|runs|are|is) clear\b"
+                  r"|\b(?:piping|steaming) hot\b|\b(?:hot|heated) (?:all the way |right )?through\b", re.I)
+SAFE_FISH = re.compile(r"\bsee[- ]through\b|\bopaque\b|\bflak|\bfirm\b|\bpull apart\b", re.I)
+
+
+def missing_cue(name: str, group: str | None, note: str, wider: str, cards: list[dict], own: bool) -> str | None:
+    """The sentence that a recipe still needs, because no card says how to see that this meat or fish is safe. "wider" is chicken for a chicken thigh.
+    Sushi has no card that cooks the fish. For imports Review asks about that. In an own recipe only poultry and minced meat are never meant to be raw."""
+    rule = rule_for(name, group, note)
+    if not rule:
+        return None
+    text = " ".join(f"{c['instruction']} {c['done_when']}" for c in cards)
+    degrees = [known[0] for m in TEMPERATURE.finditer(plain(text)) if (known := read_temperature(m[0])) and known[0] < 100]
+    if max(degrees, default=0) >= rule[0] or SAFE.search(text) or group in ("fish", "seafood") and SAFE_FISH.search(text):
+        return None
+    using = [i for i, c in enumerate(cards) if name in c["names"] or mentions(c["instruction"], f"{name} {wider}")]
+    always = own and (group == "poultry" or any(word in name.lower() for word in MINCED))
+    return rule[1] if always or cooking_cards(cards, using, f"{name} {wider}") else None
 
 
 def mentions(text: str, food: str) -> bool:

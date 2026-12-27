@@ -1,8 +1,10 @@
 """Calculations that decide what the app shows."""
+from types import SimpleNamespace
+
 import pytest
 
 from domain.exceptions import InvalidInputError
-from domain.recipes.rules import Food, calculate
+from domain.recipes.rules import Food, calculate, publish_checks
 from domain.recipes.skills import skills_of
 from domain.recipes.units import to_grams, to_stored
 from domain.recipes.matching import Names, tokens, without_amount
@@ -122,3 +124,47 @@ def test_a_lemon_to_serve_needs_no_amount():
 ])
 def test_every_recipe_gets_a_skill(chosen, title, meal, methods, steps, expected):
     assert skills_of(chosen, title, meal, methods, steps) == expected
+
+
+def failing(*steps, foods=(CHICKEN,), kcal=500, minutes=30, origin="own") -> dict[str, str]:
+    """The problems of a recipe that is fine apart from these steps. A step is its text, and maybe its cue and its timer in minutes."""
+    lines = [Food(**{"amount": 300, "unit": "g", **food}) for food in foods]
+    rows = [SimpleNamespace(ingredient=SimpleNamespace(name=food.name)) for food in lines]
+    made = [SimpleNamespace(step_number=n, title="Cook", instruction=text, done_when=done, duration_seconds=timer and timer * 60, ingredients=rows if n == 1 else [])
+            for n, (text, done, timer) in enumerate([(*step, None, None)[:3] if isinstance(step, tuple) else (step, None, None) for step in steps], 1)]
+    recipe = SimpleNamespace(title="A dish", description="Good.", duration_minutes=minutes, servings=2, difficulty_level="Beginner", meal_type="main", skills=[], kcal=kcal,
+                             steps=made[::-1], ingredients=[], image_url="/media/a.jpg", image_source_url=None, source_url=None, origin=origin)
+    return {c["key"]: c["problem"] for c in publish_checks(recipe, lines, [], {food.name for food in lines}) if not c["ok"]}
+
+
+SALMON, BEEF = ({**CHICKEN, "name": name, "food_group": group} for name, group in (("salmon", "fish"), ("ground beef", "meat")))
+
+
+def test_a_recipe_has_to_be_possible():
+    done = ("Fry the chicken.", "74 °C inside.")
+    assert failing(done, "Serve it.") == {}, "The skills are filled in by code, so nobody has to check them"
+    assert failing((*done, 60), "Serve it.", minutes=10)["time"] == "Step 1 has a timer for 60 minutes, but the recipe takes 10 minutes"
+    assert failing((*done, 20), ("Boil the rice.", None, 15)) == {}, "They can cook at the same time"
+    assert failing(done, "Serve it.", kcal=15360)["energy"] == "A portion has 15360 kcal. Check the amounts and the number of portions"
+
+
+@pytest.mark.parametrize("food, step, origin, safe", [
+    (CHICKEN, "Fry the chicken for a while.", "own", False),
+    (CHICKEN, "Fry the chicken until it is 74 °C inside.", "own", True), (CHICKEN, "Fry the chicken at 180 °C until it is 165 °F inside.", "own", True),
+    (CHICKEN, "Fry the chicken until it is no longer pink.", "own", True), (CHICKEN, "Fry the chicken until it is 60 °C inside.", "own", False),
+    (CHICKEN, "Bake the chicken at 200 °C.", "import", False), ({**CHICKEN, "prep_note": "cooked, shredded"}, "Warm the chicken in the pan.", "own", True),
+    (CHICKEN, "Put the chicken on the salad.", "own", False), (CHICKEN, "Put the chicken on the salad.", "import", True),  # For imports Review already asked.
+    (SALMON, "Slice the salmon and put it on the rice.", "own", True), (SALMON, "Fry the salmon.", "own", False), (SALMON, "Fry the salmon until it flakes.", "own", True),
+    (BEEF, "Season the ground beef.", "own", False), (RICE, "Boil the rice.", "own", True)])
+def test_the_steps_say_when_meat_is_safe(food, step, origin, safe):
+    problem = failing(step, "Serve it.", foods=[{**food, "confirmed": True}], origin=origin).get("safe")
+    assert (problem is None) == safe, problem
+    if food is CHICKEN and problem:
+        assert problem == "No step says when the chicken breast is safe to eat. Add to 'Done when': Check the chicken breast: 74 °C in the thickest part, with no pink left."
+
+
+@pytest.mark.parametrize("food, free", [
+    ({"food_group": "fish"}, False), ({"food_group": "poultry"}, False), ({"food_group": "vegetable", "allergens": ["fish"]}, False),  # Kimchi has fish sauce.
+    ({"food_group": "liquid", "contains_meat": True}, False), ({"food_group": "dairy", "allergens": ["milk"]}, True)])
+def test_meat_counts_without_its_mark(food, free):
+    assert ("meat_free" in calculate([Food(**{**RICE, "contains_meat": False, **food, "amount": 100, "unit": "g"})], 2, 30, [], []).options) == free

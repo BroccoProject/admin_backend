@@ -162,3 +162,32 @@ async def test_a_recipe_opens_after_the_rules_changed(api, db):
     await db.commit()
     again = await api.get(f"/recipes/{detail['id']}")
     assert again.status_code == 200 and again.json()["calculated"] == detail["calculated"]
+
+
+async def test_an_ingredient_needs_a_group_and_code_marks_meat(api):
+    fish = {"name": "herring", "kcal": 160, "protein_g": 18, "carbs_g": 0, "fat_g": 9}
+    refused = await api.post("/ingredients", json={**fish, "confirmed": True})
+    assert refused.status_code == 422 and "Choose a food group for herring" in refused.json()["detail"]
+    new = (await api.post("/ingredients", json=fish)).json()["id"]
+    refused = await api.post("/ingredients/confirm", json={"ids": [new]})
+    assert refused.status_code == 422 and "herring has no food group yet" in refused.json()["detail"]
+    assert (await api.put(f"/ingredients/{new}", json={**fish, "food_group": "fish", "contains_meat": False})).status_code == 200
+    assert (await api.post("/ingredients/confirm", json={"ids": [new]})).status_code == 200
+    row = (await api.get("/ingredients")).json()[0]
+    assert row["contains_meat"] and row["confirmed"]
+
+
+async def test_a_published_recipe_keeps_its_nutrition(api):
+    detail = await recipe(api)
+    pasta = next(i for i in (await api.get("/ingredients")).json() if i["name"] == "pasta")
+    url = f"/ingredients/{pasta['id']}"
+    assert (await api.put(url, json={**pasta, "kcal": None})).status_code == 200, "A draft can wait for its values"
+    await api.put(url, json=pasta)
+    assert (await api.post(f"/recipes/{detail['id']}/publish")).status_code == 200
+    for change in ({"kcal": None}, {"confirmed": False}):
+        refused = await api.put(url, json={**pasta, **change})
+        assert refused.status_code == 422 and "Published recipes need the values of pasta: Chicken pasta" in refused.json()["detail"]
+    kept = (await api.get(f"/recipes/{detail['id']}")).json()
+    assert kept["calculated"]["kcal"] == 510 and all(c["ok"] for c in kept["checks"])
+    assert (await api.put(url, json={**pasta, "kcal": 400})).status_code == 200, "Better values are welcome"
+    assert (await api.get(f"/recipes/{detail['id']}")).json()["calculated"]["kcal"] == 550

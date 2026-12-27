@@ -12,7 +12,7 @@ from helpers import ingredient
 from infrastructure.ai.base import AIBadAnswer, AILimitReached
 from infrastructure.ai.service import TextAI
 from infrastructure.database.connection_admin import AsyncAdminSessionLocal
-from infrastructure.database.models import Ingredient
+from infrastructure.database.models import ImportItem, Ingredient
 from services.pipeline import checks, forms
 from services.pipeline.pages import PageError, PageReader, extract, groups_in_text, page_text, portions
 from services.pipeline.photos import PhotoFinder, certain, other_spelling, shows
@@ -395,13 +395,15 @@ async def test_new_ingredients_wait_for_a_person(kitchen):
         line["quote"] = name
     item = (await run(kitchen, FakeAI(servings=changed, foods=foods), transport=other_names))["items"][0]
     detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
-    assert detail["problems"] == [], "The same kind of food with the same allergens is no reason to ask"
+    assert not [p for p in detail["problems"] if p["check"] == "match"], "The same kind of food with the same allergens is no reason to ask"
     assert any(c["problem"].startswith("Not confirmed: poussin (") for c in detail["checks"]), "With the values, so nobody has to look them up"
 
     async def names() -> list[str]:
         return next(i for i in (await kitchen.get("/ingredients")).json() if i["name"] == "white rice")["aliases"]
     assert "long rice thing" not in await names()
     await kitchen.post("/ingredients/confirm", json={"ids": [i["id"] for i in detail["ingredients"]]})
+    for p in detail["problems"]:  # The first food entry has a lot of energy.
+        await kitchen.post(f"/imports/review/{item['id']}/solve", json={"key": p["key"]})
     assert (await kitchen.post("/imports/review/publish", json={"ids": [item["id"]]})).status_code == 200
     assert "long rice thing" in await names(), "The next page with this name needs no AI"
 
@@ -893,3 +895,138 @@ def test_a_wait_that_only_the_ingredient_line_names():
     noodles, tofu = "4 oz dry rice noodles, soak in water for 1 hour", "300 g firm tofu (or use soft tofu and press it for 30 minutes first)"
     made, _ = clean([("rice noodles", "4", "oz", noodles), ("tofu", "300", "g", tofu)], steps=[{"quote": "Fry the noodles for 5 minutes.", "times": ["5 minutes"]}])
     assert [t["label"] for t in checks.slots_of(made).values()] == ["5 minutes", "1 hour"] and made["minutes"] == 90
+
+
+async def test_the_editor_is_no_way_around_review(kitchen):
+    wrong = {"differences": [{"card": 2, "kind": "wrong moment", "page_sentence": STEPS[1], "problem": "The rice comes too late."}]}
+    item = (await run(kitchen, FakeAI(differences=wrong)))["items"][0]
+    review, publish = f"/imports/review/{item['id']}", f"/recipes/{item['recipe_id']}/publish"
+    refused = await kitchen.post(publish)
+    assert refused.status_code == 422 and "still has open problems in Review" in refused.json()["detail"]
+    await kitchen.post(f"{review}/change", json={"wish": "Rice first"})
+    assert "AI is writing" in (await kitchen.post(publish)).json()["detail"], "Otherwise AI would change a published recipe"
+    better = cards()
+    better["cards"][1]["title"] = "Rice first"
+    await work(FakeAI(dish=better))
+    assert (await kitchen.post(publish)).json()["status"] == "published"
+    assert (await kitchen.get(review)).status_code == 422 and (await kitchen.get("/imports/trust")).json() == {"published": 1, "changed": 1}, "Review is finished too"
+
+
+async def test_try_again_after_the_recipe_could_not_be_saved(kitchen):
+    """An old result with a timer of three days failed again and again, because every step was already done."""
+    item_id = (await run(kitchen, FakeAI()))["items"][0]["id"]
+    await kitchen.delete(f"/recipes/{item_id}")
+    async with AsyncAdminSessionLocal() as db:
+        item = await db.get(ImportItem, item_id)
+        made = item.results["cards"]
+        item.results = {**item.results, "cards": {**made, "cards": [{**made["cards"][0], "duration_seconds": 259_200}, *made["cards"][1:]]}}
+        item.status, item.recipe_id = "failed", None
+        await db.commit()
+    assert (await kitchen.post(f"/imports/items/{item_id}/again")).status_code == 204
+    await work(FakeAI())
+    assert (await kitchen.get(f"/imports/review/{item_id}")).json()["cards"][0]["duration_seconds"] == 300
+
+
+async def test_one_name_for_two_foods(kitchen):
+    """The vegetable was lost, because "pepper" was only looked up once."""
+    await ingredient(kitchen, "black pepper", food_group="spice", is_pantry=True, aliases=["pepper"])
+    await ingredient(kitchen, "red pepper", food_group="vegetable", grams_per_piece=120)
+    given, lines = facts(), ["1 pepper, sliced", "Salt and pepper"]
+    given["ingredients"] = [{"name": n, "amount": a, "unit": None, "prep": None, "quote": q} for n, a, q in
+                            (("pepper", "1", lines[0]), ("salt", None, lines[1]), ("pepper", None, lines[1]))]
+    made = cards()
+    for card, uses in zip(made["cards"], ([1], [2], [3])):
+        card["ingredients"] = uses
+    item = (await run(kitchen, FakeAI(servings=given, dish=made), transport=pages_with(lines)))["items"][0]
+    found = (await kitchen.get(f"/imports/review/{item['id']}")).json()["ingredients"]
+    assert [(i["name"], i["amount"], i["unit"]) for i in found[:3]] == [("red pepper", 1, "piece"), ("salt", None, None), ("black pepper", None, None)]
+
+
+def test_a_short_line_does_not_hide_a_line_that_was_left_out():
+    lines, given = ["Salt", "100 g unsalted butter", "200 g flour"], facts()
+    given["ingredients"] = [{"name": n, "amount": None, "unit": None, "prep": None, "quote": q} for n, q in (("salt", lines[0]), ("flour", lines[2]))]
+    page = {"ingredients": lines, "groups": ["", "For the dough", "For the dough"], "steps": STEPS}
+    found = [p["text"] for p in checks.fact_problems(forms.Facts.model_validate(given), "\n".join(lines + STEPS), page)]
+    assert found == ["This ingredient was left out: '100 g unsalted butter'"]
+    assert checks._groups(forms.Facts.model_validate(given), page) == ["", "For the dough"], "Salt is not in the dough only because butter is unsalted"
+
+
+def test_eggs_stay_raw_when_only_something_else_is_heated():
+    egg = Ingredient(id=uuid4(), name="egg", food_group="egg")
+
+    def asked(*texts: str) -> list[str]:
+        made = [{"title": "", "instruction": text, "done_when": None, "done_from": None, "duration_seconds": None, "ingredients": [str(egg.id)] if "egg" in text else []} for text in texts]
+        return [p["text"] for p in Pipeline._add_safety(made, [{"ingredient_id": str(egg.id), "quotes": ["4 eggs"]}], {str(egg.id): egg})]
+    assert asked("Melt the chocolate.", "Whisk the eggs and fold in the chocolate.", "Chill it for 4 hours.") == ["No card cooks the egg. Check that it is safe to eat like this"]
+    assert not asked("Whisk the eggs into the flour.", "Bake it for 50 minutes.") and not asked("Boil the pasta.", "Fry the eggs.")
+
+
+PASTED_LIST = [*INGREDIENTS[:3], "½ cup stock", INGREDIENTS[4]]
+PASTED = f"""Chicken rice bake
+4.8 stars from 212 reviews
+Prep time: 10 minutes
+
+Ingredients
+1x 2x 3x
+{chr(10).join("▢ " + line for line in PASTED_LIST)}
+
+Cook Mode Prevent your screen from going dark
+Instructions
+Cooking
+1. {STEPS[0]}
+2. {STEPS[1]}
+
+3. {STEPS[2]}
+
+Notes
+You can keep it in the fridge for up to three days.
+2 cups of cooked rice work too"""
+
+
+def test_a_line_of_pasted_text_that_was_left_out():
+    def missing(foods=(), steps=()) -> list[str]:
+        given = facts()
+        given["ingredients"][3] |= {"name": "stock", "amount": "½", "unit": "cup", "quote": PASTED_LIST[3]}
+        given["ingredients"] = [f for n, f in enumerate(given["ingredients"]) if n not in foods]
+        given["steps"] = [s for n, s in enumerate(given["steps"]) if n not in steps]
+        found = checks.fact_problems(forms.Facts.model_validate(given), PASTED, {"text": PASTED, "ingredients": [], "steps": []})
+        return [p["text"].removeprefix("This line of your text was left out: ") for p in found]
+    assert missing() == [], "What the site wrote around the recipe is no part of it"
+    assert missing(foods=[3]) == ["'½ cup stock'"], "Short, but no heading"
+    assert missing(foods=[0]) == ["'300 g chicken breast, diced'"] and missing(foods=[1, 2]) == ["'1 cup rice'", "'2 tbsp olive oil'"]
+    for number, step in enumerate(STEPS):
+        assert missing(steps=[number]) == [f"'{step}'"], number
+
+
+def test_waiting_times_that_add_up():
+    def total(minutes, *cards):
+        return checks.with_timers(minutes, [{"instruction": text, "duration_seconds": wait and wait * 60} for text, wait in cards])
+    assert total(20, ("Leave the salmon out for 15 minutes.", 15), ("Bake it for 12 minutes.", 12)) == 27
+    assert total(20, ("Bake the wings.", 15), ("While the wings cook, simmer the sauce.", 10)) == 20 and total(35, ("Bake it.", 20), ("Serve it.", None)) == 35
+    assert total(None, ("Bake it.", 20)) is None, "Nobody knows the time, so a person is asked"
+
+
+@pytest.mark.parametrize("sites, kcal, problem, skipped", [
+    (["a.com"], 60, "We get 689 kcal and 41 g protein, the page says 60 kcal and 38 g. Check the amounts and the 2 portions", None),
+    (["a.com"], 330, None, None), ([], 0, None, "No page with this dish gives its nutrition")])
+async def test_nutrition_without_other_sites(kitchen, sites, kcal, problem, skipped):
+    def pages(request):
+        given = f'"nutrition": {{"calories": "{kcal} kcal", "proteinContent": "38 g"}}, ' if request.url.host in sites else ""
+        return httpx.Response(200, html=html(PAGES[request.url.host]).replace('"recipeYield"', f'{given}"recipeYield"')) \
+            if request.url.host in PAGES and request.url.path == "/recipe" else web(request)
+    item = (await run(kitchen, FakeAI(wrong={"wrong": []}), "https://a.com/recipe", transport=pages))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    check = next(c for c in detail["checks"] if c["text"].startswith("Nutrition fits"))
+    assert [p["text"] for p in detail["problems"]] == ([problem] if problem else [])
+    assert (check["problem"], check["skipped"]) == (problem or "", skipped)
+
+
+async def test_a_portion_that_nobody_would_eat(kitchen):
+    rice = next(i for i in (await kitchen.get("/ingredients")).json() if i["name"] == "white rice")
+    await kitchen.put(f"/ingredients/{rice['id']}", json={**rice, "kcal": 900})
+    item = (await run(kitchen, FakeAI()))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    data, amounts = detail["recipe"]["data"], [i["amount"] for i in detail["recipe"]["data"]["ingredients"]]
+    assert amounts[1] == 190 and [p["text"] for p in detail["problems"]] == ["A portion has 1202 kcal, which is unusual. Check the amounts and the 2 portions"]
+    await kitchen.put(f"/recipes/{detail['recipe']['id']}", json={**data, "servings": 4})
+    assert (await kitchen.get("/imports/review")).json()[0]["state"] == "ready", "With 4 portions it is a normal meal"

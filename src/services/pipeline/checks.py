@@ -1,4 +1,5 @@
 """Compares what AI wrote with the page. Only code, so the same input always gives the same result."""
+import math
 import re
 from collections import Counter
 
@@ -58,6 +59,12 @@ def _inside(small: str, large: str) -> bool:
     return plain(small).strip(" .-") in plain(large)
 
 
+def _fitting(quote: str, lines: list[str]) -> list[int]:
+    """Which lines of the page a quote stands for. "Salt" is also inside "100 g unsalted butter", so a line that is exactly the quote counts alone."""
+    same = [n for n, line in enumerate(lines) if plain(line).strip(" .-") == plain(quote).strip(" .-")]
+    return same or [n for n, line in enumerate(lines) if _inside(quote, line) or _inside(line, quote)]
+
+
 TURNED = re.compile(r"\b(?:turn|rotat|flip|angle)\w*[^.;]{0,30}?\d+ ?(?:°|degrees?)(?! ?[cf]\b)")  # "Turn the pan 180 degrees."
 
 
@@ -79,17 +86,60 @@ def tidy_quotes(facts: Facts) -> Facts:
     return facts
 
 
+INGREDIENTS_START = re.compile(r"^(?:the )?ingredients\b.{0,20}$", re.I)
+STEPS_START = re.compile(r"^(?:the )?(?:instructions?|directions?|method|steps|preparation|how to make\b.{0,60})\W*$", re.I)
+AFTER_RECIPE = re.compile(r"^(?:recipe |cook'?s |chef'?s )?(?:notes?|tips?|nutrition\w*|storage|storing|video|equipment|did you|comments?|reviews?|faqs?|variations?|serving suggestions?|more|you may|keywords?)\b", re.I)
+# "4 servings" and "20 minutes" have a number, but they are no ingredient.
+NO_FOOD = re.compile(r"\b(?:serv\w+|portions?|people|min(?:ute)?s?|hours?|hrs?|stars?|votes?|ratings?|reviews?|comments?|calories|kcal|print|prep|total)\b|^[\d\s.x/]+$", re.I)
+AROUND = re.compile(r"\b(?:cook mode|your screen|photo|image|advertis\w+|subscribe|newsletter|click|pinterest|instagram|copyright)\b|©", re.I)
+NUMBERED = re.compile(r"^(?:step\s*)?\d+\s*[.):]\s*\D", re.I)
+
+
+def left_out_of_text(facts: Facts, text: str) -> list[str]:
+    """Pasted text has no list to compare with, so its lines are the list. Between the first ingredient and the last step every line has to be copied.
+    What sites write around a recipe, such as "4 servings", is no part of it."""
+    raw = [without_marks(line) if not NUMBERED.match(line.strip()) else line.strip() for line in text.splitlines()]
+    lines = [re.sub(r"^(?:step\s*)?\d+\s*[.):]\s*(?=\D)", "", line, flags=re.I) for line in raw]
+    filled = [n for n, line in enumerate(lines) if line]
+
+    def places(entries: list) -> set[int]:
+        return {filled[n] for f in entries for n in _fitting(f.quote, [lines[n] for n in filled])}
+    foods, steps = places(facts.ingredients), places(facts.steps)
+    if not foods or not steps:
+        return []
+    heads = [n for n in filled if n < min(foods) and INGREDIENTS_START.match(lines[n])]
+    first, last = heads[-1] if heads else min(foods), max(steps)
+    begin = next((n for n in filled if max(foods) < n < min(steps) and STEPS_START.match(lines[n])), min(steps))
+    for n in range(last + 1, len(lines)):  # The last steps can be missing too.
+        if not lines[n] and (n + 1 >= len(lines) or not NUMBERED.match(raw[n + 1])) or AFTER_RECIPE.match(lines[n]):
+            break
+        last = n
+    found = []
+    for n in filled:
+        line = lines[n]
+        if n in foods | steps or not first <= n <= last or is_heading(plain(line)) or line.endswith(":") or AFTER_RECIPE.match(line) or AROUND.search(line):
+            continue
+        if n >= begin and len(line.split()) >= 4 or n < max(max(foods) + 1, begin) and read_amount(line) and not NO_FOOD.search(line):
+            found.append(line)
+    return found
+
+
 def fact_problems(facts: Facts, text: str, page: dict) -> list[dict]:
     found = []
     for kind, entries in (("ingredient", facts.ingredients), ("step", facts.steps)):
         found += [problem("quotes", f"This {kind} is not on the page: '{e.quote[:80]}'") for e in entries if not _inside(e.quote, text)]
-    for line, count in Counter(page.get("ingredients", [])).items():
-        copied = sum(_inside(f.quote, line) or _inside(line, f.quote) for f in facts.ingredients)
+    lines, steps = page.get("ingredients", []), page.get("steps", [])
+    copies = [{lines[n] for n in _fitting(f.quote, lines)} for f in facts.ingredients]
+    for line, count in Counter(lines).items():
+        copied = sum(line in copy for copy in copies)
         if copied < count:
             found.append(problem("quotes", f"This ingredient was left out: '{line[:80]}'" + (f". The page has this line {count} times" if copied else "")))
-    for number, line in enumerate(page.get("steps", []), 1):
-        if not is_heading(line) and not any(_inside(f.quote, line) or _inside(line, f.quote) for f in facts.steps):
+    copied_steps = {n for f in facts.steps for n in _fitting(f.quote, steps)}
+    for number, line in enumerate(steps, 1):
+        if not is_heading(line) and number - 1 not in copied_steps:
             found.append(problem("quotes", f"Step {number} of the page was left out"))
+    if "text" in page:
+        found += [problem("quotes", f"This line of your text was left out: '{line[:80]}'") for line in left_out_of_text(facts, page["text"])[:5]]
     for fact in facts.ingredients:
         if fact.amount and not numbers(fact.amount) <= numbers(fact.quote) and _needs_ai(fact, facts):
             found.append(problem("numbers", f"'{fact.amount} {fact.unit or ''} {fact.name}' does not fit '{fact.quote[:60]}'"))
@@ -135,7 +185,7 @@ def _groups(facts: Facts, page: dict) -> list[str]:
         lines = list(zip(page.get("ingredients", []), page.get("groups") or []))
     seen, result = Counter(), []
     for fact in facts.ingredients:
-        fitting = [heading for line, heading in lines if _inside(fact.quote, line) or _inside(line, fact.quote)]
+        fitting = [lines[n][1] for n in _fitting(fact.quote, [line for line, _ in lines])]
         number = seen[fact.name, fact.quote]
         seen[fact.name, fact.quote] += 1
         result.append(fitting[min(number, len(fitting) - 1)] if fitting else "")
@@ -146,6 +196,7 @@ def _groups(facts: Facts, page: dict) -> list[str]:
 AT_MOST = re.compile(r"\b(?:up to|or(?: even)?(?: as long as| for)?|(?:minutes?|hours?) to|maximum(?: of)?|max\.?|no more than|no longer than)\s*(?:about |around )?$")
 # "Serve it right away, or chill it for an hour" needs no waiting either.
 SOAKED = re.compile(r"\b(?:soak|marinat|rest(?:ed)?\b|press|chill|refrigerat|thaw)", re.I)
+ALONGSIDE = re.compile(r"\s*(?:while|meanwhile|in the meantime|at the same time)\b", re.I)
 NOT_NEEDED = re.compile(r"\b(?:alternatively|ahead|in advance|keeps?|will last|stays? fresh|right away|immediately|at once|recommend|best flavou?rs?|or (?:cover|refrigerat|chill|freez)\w*)\b", re.I)
 
 
@@ -160,6 +211,30 @@ def total_minutes(minutes: int | None, steps: list[dict]) -> int | None:
         return minutes
     left_out = [slot["value"] / 60 for step in steps for slot in step["times"] if slot["needed"] and slot["value"] / 60 > minutes]
     return min(round(minutes + sum(left_out)), MOST_MINUTES)
+
+
+def with_timers(minutes: int | None, cards: list[dict]) -> int | None:
+    """15 minutes on the worktop and 12 in the oven are more than the 20 minutes of the page. A card that starts with "While the wings cook" takes no extra time."""
+    if not minutes:
+        return minutes
+    needed = sum(c["duration_seconds"] or 0 for c in cards if not ALONGSIDE.match(c["instruction"])) / 60
+    return min(max(minutes, math.ceil(needed)), MOST_MINUTES)
+
+
+def other_nutrition(results: dict) -> tuple[tuple[float, float] | None, list[tuple[float, float]]]:
+    """Energy and protein of a portion on the page itself, and on the other sites with this dish."""
+    page, urls = results["base"]["page"], {p["url"] for p in results["base"]["others"]}
+    given = (page["kcal"], page["protein"]) if page.get("kcal") and page.get("protein") is not None else None
+    return given, [(p["kcal"], p["protein"]) for p in results["read"]["pages"] if p["url"] in urls and (p.get("kcal") or 0) >= 30 and p.get("protein") is not None]
+
+
+def not_checked(results: dict) -> dict[str, str]:
+    """Some checks need another page to compare with. Without one they did not pass, they never ran."""
+    given, others = other_nutrition(results)
+    found = {} if given or len(others) > 1 else {"nutrition": "No page with this dish gives its nutrition"}
+    if not results["base"]["page"]["minutes"] or sum(bool(p["minutes"]) for p in results["base"]["others"]) < 2:
+        found["time"] = "Too few pages with this dish give a time to compare"
+    return found
 
 
 def clean_facts(facts: Facts, page: dict) -> dict:

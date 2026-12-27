@@ -5,10 +5,11 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from api.dependencies.auth import CanDeleteRecipes, CanReadRecipes, CanWriteRecipes
-from api.dependencies.services import get_recipe_service, get_settings_service
+from api.dependencies.services import get_import_service, get_recipe_service, get_settings_service
 from domain.auth.models import AdminUser
 from domain.recipes.models import RecipeInput
 from infrastructure.storage import MAX_BYTES, save_photo
+from services.pipeline.import_service import ImportService
 from services.recipes.recipe_service import RecipeService
 from services.recipes.videos import look_up, search
 from services.settings.settings_service import SettingsService
@@ -66,8 +67,8 @@ async def save_recipe(recipe_id: UUID, data: RecipeInput, user: AdminUser = CanW
 
 
 @router.post("/recipes/{recipe_id}/publish", dependencies=[CanWriteRecipes])
-async def publish_recipe(recipe_id: UUID, service: RecipeService = Depends(get_recipe_service)):
-    return await service.set_status(recipe_id, published=True)
+async def publish_recipe(recipe_id: UUID, service: ImportService = Depends(get_import_service)):
+    return await service.publish_recipe(recipe_id)
 
 
 @router.post("/recipes/{recipe_id}/unpublish", dependencies=[CanWriteRecipes])

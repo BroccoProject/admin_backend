@@ -1,7 +1,7 @@
 """A small finished recipe that tests can change."""
 from copy import deepcopy
 
-FOOD = {"kcal": 100, "protein_g": 20, "carbs_g": 5, "fat_g": 2, "grams_per_piece": 150, "grams_per_ml": 1, "confirmed": True}
+FOOD = {"kcal": 100, "protein_g": 20, "carbs_g": 5, "fat_g": 2, "grams_per_piece": 150, "grams_per_ml": 1, "food_group": "other", "confirmed": True}
 
 
 async def ingredient(api, name: str, **values) -> str:
@@ -21,7 +21,7 @@ async def recipe(api, title: str = "Chicken pasta", **changes) -> dict:
         "image_url": "https://example.com/a.jpg", "image_credit": "Ann", "image_license": "CC BY 4.0",
         "ingredients": [{"ingredient_id": chicken, "amount": 300, "unit": "g"}, {"ingredient_id": pasta, "amount": 200, "unit": "g"}],
         "steps": [{"title": "Boil", "instruction": "Boil the pasta.", "ingredients": [{"ingredient_id": pasta}]},
-                  {"title": "Fry", "instruction": "Fry the chicken.", "ingredients": [{"ingredient_id": chicken}]}],
+                  {"title": "Fry", "instruction": "Fry the chicken.", "done_when": "74 °C inside.", "ingredients": [{"ingredient_id": chicken}]}],
         **changes,
     }
     created = await api.post("/recipes", json={"title": title})
