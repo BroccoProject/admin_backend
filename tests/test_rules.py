@@ -3,6 +3,7 @@ import pytest
 
 from domain.exceptions import InvalidInputError
 from domain.recipes.rules import Food, calculate
+from domain.recipes.skills import skills_of
 from domain.recipes.units import to_grams, to_stored
 from domain.recipes.matching import Names, tokens, without_amount
 from services.ingredients.foods import all_foods, search_foods, starting_ingredients
@@ -108,3 +109,16 @@ def test_a_lemon_to_serve_needs_no_amount():
     lemon = {"name": "lemon", "food_group": "fruit", "kcal": 29, "protein_g": 1, "carbs_g": 9, "fat_g": 0}
     assert calculate([chicken, Food(**lemon)], 2, 20, [], []).problems == ["lemon has no amount"]
     assert calculate([chicken, Food(**lemon, prep_note="wedges, to serve")], 2, 20, [], []).kcal == 150
+
+
+@pytest.mark.parametrize("chosen, title, meal, methods, steps, expected", [
+    ([], "Affogato", "dessert", [], "Pour the hot espresso over the ice cream.", ["baking"]),
+    ([], "Caesar salad", "main", ["no_cook"], "Put the lettuce, roasted chickpeas and parmesan into a bowl. Add the dressing.", ["seasoning"]),
+    ([], "Lentil soup", "main", [], "Chop the onion. Add chili powder and simmer.", ["knife_work", "soups"]),
+    ([], "Cheese plate", "snack", [], "Put the cheese on a plate.", ["seasoning"]),
+    # What AI or a person chose stays. Only the skill that is named after the air fryer is added.
+    (["searing", "sauces"], "Lentil soup", "main", [], "Chop the onion.", ["searing", "sauces"]),
+    (["knife_work", "sauces", "seasoning"], "Chicken wings", "main", ["air_fryer"], "", ["knife_work", "roasting", "sauces"]),
+])
+def test_every_recipe_gets_a_skill(chosen, title, meal, methods, steps, expected):
+    assert skills_of(chosen, title, meal, methods, steps) == expected

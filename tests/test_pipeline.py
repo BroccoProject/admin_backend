@@ -204,6 +204,19 @@ async def test_a_page_with_many_versions_in_one_list_is_not_the_base(kitchen):
     assert (await kitchen.get(f"/imports/review/{item['id']}")).json()["base"]["site"] != "a.com"
 
 
+async def test_how_long_food_keeps_is_not_a_timer(kitchen):
+    keeps = f"{STEPS[2]} Store it for up to 3 days."
+    given, made = facts(), cards() | {"skills": []}
+    given["steps"][2] |= {"quote": keeps, "times": ["3 days"]}
+    made["cards"][2]["text"] = "Add salt until you like it. It keeps for {t3}."
+    item = (await run(kitchen, FakeAI(servings=given, dish=made), transport=lambda r: httpx.Response(200, html=html(PAGES[r.url.host]).replace(STEPS[2], keeps))
+                      if r.url.host in PAGES and r.url.path == "/recipe" else web(r)))["items"][0]
+    assert item["state"] == "ready", item["message"]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    assert "3 days" in detail["cards"][2]["instruction"] and detail["cards"][2]["duration_seconds"] is None
+    assert detail["recipe"]["data"]["skills"], "AI named none, so code did"
+
+
 async def test_another_dish_with_the_same_name_does_not_count(kitchen):
     other = html("Chicken rice bake", ["200 g tofu", "3 carrots", "2 potatoes", "1 leek"])
     item = (await run(kitchen, FakeAI(), transport=lambda r: httpx.Response(200, html=other) if r.url.host == "c.com" and r.url.path != "/robots.txt" else web(r)))["items"][0]

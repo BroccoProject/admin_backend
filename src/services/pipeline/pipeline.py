@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from domain.exceptions import InvalidInputError
 from domain.recipes.amounts import CONTAINERS, piece_weight, plain, read_amount
 from domain.recipes.matching import RAW, Names, alike, dish_words, is_cooked, same_name, tokens, without_amount
-from domain.recipes.models import RecipeInput
+from domain.recipes.models import LONGEST_TIMER, RecipeInput
 from domain.recipes.rules import ON_THE_SIDE, PROTEIN_NAMES, Calculated, Food, calculate
 from domain.recipes.safety import add_cue, inside, mentions, rule_for
 from domain.recipes.units import ML
@@ -544,6 +544,7 @@ class Pipeline:
             sources = [facts["steps"][n - 1] for n in card.from_steps if 1 <= n <= len(facts["steps"])]
             text = f"{card.title} {card.text}"
             times = [slots[m]["value"] for m in re.findall(r"\{(t\d+)\}", f"{text} {card.done_when or ''}") if m in slots]
+            times = [t for t in times if t <= LONGEST_TIMER]  # "Keeps for 3 days" is not a timer.
             words = plain(" ".join([card.text, *(s["quote"] for s in sources)]))
             technique = next((t for t in techniques if any(re.search(rf"\b{re.escape(w)}", words) for w in t.words)), None)
             has_cue = any(s["done_when"] for s in sources)

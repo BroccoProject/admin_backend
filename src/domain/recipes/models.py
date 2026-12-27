@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field, field_validator
 from domain.recipes.units import UNITS
 from domain.taxonomy import DIFFICULTIES, MEAL_TYPES, METHODS, OCCASIONS, SKILLS
 
+LONGEST_TIMER = 172_800  # Two days, in seconds.
+
 
 def known(values: list[str], allowed: dict) -> list[str]:
     if unknown := [v for v in values if v not in allowed]:
@@ -33,7 +35,7 @@ class StepLine(BaseModel):
     title: str = ""
     instruction: str = ""
     done_when: str | None = None
-    duration_seconds: int | None = Field(None, ge=1, le=172_800)
+    duration_seconds: int | None = Field(None, ge=1, le=LONGEST_TIMER)
     technique_id: UUID | None = None
     image_url: str | None = None
     image_is_ai: bool = False

@@ -6,7 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domain.exceptions import InvalidInputError
 from domain.recipes.models import RecipeInput
-from domain.recipes.rules import publish_checks
+from domain.recipes.rules import Calculated, publish_checks
+from domain.recipes.skills import skills_of
 from domain.taxonomy import OPTIONS
 from infrastructure.database.models import Category, Ingredient, Recipe, RecipeVersion, RoadmapNode, StepPhoto
 from infrastructure.database.repositories.recipe_repository import LINES, RecipeRepository
@@ -73,7 +74,7 @@ class RecipeService:
     async def _write(self, recipe: Recipe, data: RecipeInput, by: str, why: str) -> None:
         await self.repository.write(recipe, data)
         recipe = await self.repository.get(recipe.id)
-        recalculate(recipe)
+        self._calculate(recipe)
         recipe.updated_at = datetime.now(timezone.utc)
         if recipe.status == "published":
             self._refuse_problems(recipe)
@@ -85,9 +86,16 @@ class RecipeService:
         await self.admin_db.commit()
 
     @staticmethod
-    def _checks(recipe: Recipe) -> list[dict]:
+    def _calculate(recipe: Recipe) -> Calculated:
+        steps = " ".join(f"{step.title}. {step.instruction}" for step in recipe.steps)
+        skills = skills_of(recipe.skills, recipe.title, recipe.meal_type, recipe.methods, steps)
+        if skills != recipe.skills:
+            recipe.skills = skills
+        return recalculate(recipe)
+
+    def _checks(self, recipe: Recipe) -> list[dict]:
         used = {row.ingredient.name for step in recipe.steps for row in step.ingredients}
-        return publish_checks(recipe, foods_of(recipe), recalculate(recipe).problems, used)
+        return publish_checks(recipe, foods_of(recipe), self._calculate(recipe).problems, used)
 
     async def summaries(self, ids: list[UUID]) -> dict[UUID, dict]:
         """What the review list needs about many recipes at once."""

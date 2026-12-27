@@ -63,6 +63,9 @@ async def test_publishing_needs_all_checks(api):
     # A published recipe cannot be saved in a broken state.
     assert (await api.put(url, json=changed(good, description=""))).status_code == 422
     assert (await api.get(url)).json()["data"]["description"] == "Pasta with chicken."
+    # A skill is never missing: code fills it in.
+    without = (await api.put(url, json=changed(good, skills=[]))).json()
+    assert without["data"]["skills"] and without["status"] == "published" and all(c["ok"] for c in without["checks"])
 
 
 async def test_unconfirmed_ingredient_blocks_publishing(api):
