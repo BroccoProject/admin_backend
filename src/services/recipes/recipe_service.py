@@ -15,6 +15,9 @@ from infrastructure.database.repositories.recipe_repository import LINES, Recipe
 from services.recipes.recalculate import foods_of, recalculate
 
 
+BY_AI = "Changed by AI"  # The reason of a version.
+
+
 def as_input(recipe: Recipe) -> RecipeInput:
     def lines(rows, *fields):
         return [{field: getattr(row, field) for field in fields} for row in rows]
@@ -93,8 +96,14 @@ class RecipeService:
     async def save(self, recipe_id: UUID, data: RecipeInput, *, by: str, why: str = "Edited") -> dict:
         recipe = await self.repository.get(recipe_id)
         if as_input(recipe) != data:
+            if why != BY_AI:
+                await self._refuse_while_ai_writes(recipe_id)
             await self._write(recipe, data, by, why)
         return await self.detail(recipe_id)
+
+    async def _refuse_while_ai_writes(self, recipe_id: UUID) -> None:
+        if (await self.admin_db.execute(select(ImportItem.id).where(ImportItem.recipe_id == recipe_id, ImportItem.status.in_(("waiting", "running"))).limit(1))).first():
+            raise InvalidInputError("AI is writing the cards of this recipe again. Wait until it is back in Review.")
 
     async def _write(self, recipe: Recipe, data: RecipeInput, by: str, why: str) -> None:
         await self.repository.write(recipe, follow_list(as_input(recipe), data))
@@ -122,6 +131,8 @@ class RecipeService:
             def answered(p: dict) -> bool:
                 if p["check"] == "estimate":
                     return details[p["field"]] != p["value"] if "field" in p else now.get(p["ingredient_id"]) != (float(p["amount"] or 0), p["unit"])
+                if p["check"] == "match":  # Somebody chose another ingredient, so ours was wrong and its name must not be learned.
+                    return p["ingredient_id"] not in now
                 if p.get("unusual"):
                     return recipe.kcal is not None and USUAL_KCAL[0] <= recipe.kcal <= USUAL_KCAL[1]
                 return p.get("card") in cards and cards[p["card"]] not in texts

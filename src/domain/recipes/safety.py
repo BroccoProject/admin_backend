@@ -32,6 +32,11 @@ def rule_for(name: str, group: str | None, line: str = "") -> tuple[int, str] | 
     return None
 
 
+def hides_raw(name: str, food: str, group: str | None) -> bool:
+    """Is "name" raw food and "food" ready to eat? "Chicken" must never become another name of cooked chicken, because then nobody checks if it gets hot enough."""
+    return bool(rule_for(name, group)) and not rule_for(food, group)
+
+
 def inside(text: str | None) -> int | None:
     """The temperature inside the food that a text names. Ovens and oil are hotter than 100 °C."""
     known = read_temperature(text or "")

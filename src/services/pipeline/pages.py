@@ -33,6 +33,14 @@ class PageError(Exception):
     """The message says why a page cannot be used."""
 
 
+class Unreachable(PageError):
+    """No answer at all. The site is away, or this computer is offline."""
+
+
+class NoInternet(Exception):
+    """This computer is offline, so nothing can be said about any page."""
+
+
 def site_of(url: str) -> str:
     return (urlsplit(url).hostname or "").removeprefix("www.")
 
@@ -45,7 +53,7 @@ async def refuse_private(url: str) -> None:
     try:
         found = await asyncio.get_running_loop().getaddrinfo(parts.hostname, parts.port or 443, type=socket.SOCK_STREAM)
     except OSError:
-        raise PageError("The site does not exist") from None
+        raise Unreachable("The site does not exist") from None
     if not all(ipaddress.ip_address(entry[4][0]).is_global for entry in found):
         raise PageError("This address is not on the public internet")
 
@@ -57,7 +65,24 @@ class PageReader:
         self._robots: dict[str, tuple[RobotFileParser, PageError | None]] = {}
         self._one_per_site: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
+    async def _online(self) -> bool:
+        for url in ("https://commons.wikimedia.org/", "https://www.youtube.com/"):
+            try:
+                await self.client.head(url, timeout=5)
+                return True
+            except httpx.HTTPError:
+                continue
+        return False
+
     async def _get(self, url: str, most: int = MAX_BYTES) -> tuple[str, str]:
+        try:
+            return await self._load(url, most)
+        except Unreachable:
+            if not await self._online():
+                raise NoInternet("There is no internet.") from None
+            raise
+
+    async def _load(self, url: str, most: int) -> tuple[str, str]:
         for _ in range(6):
             if self.check_address:
                 await refuse_private(url)
@@ -77,7 +102,9 @@ class PageReader:
                     if content.startswith(b"\x1f\x8b"):  # A packed page list.
                         content = zlib.decompressobj(31).decompress(content, most)
                     return url, content.decode(response.charset_encoding or "utf-8", "replace")
-            except (httpx.HTTPError, zlib.error):
+            except httpx.HTTPError:
+                raise Unreachable("The site does not answer") from None
+            except zlib.error:
                 raise PageError("The site does not answer") from None
         raise PageError("The page sends us in circles")
 

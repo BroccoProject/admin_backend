@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 from pathlib import Path
@@ -13,12 +14,25 @@ from infrastructure.ai.base import AIBadAnswer, AILimitReached, AIUnavailable, Q
 
 LIMIT = re.compile(r"\b(usage|session|weekly|rate|hour|opus|sonnet)[ -]limit|limit (reached|will reset)|hit your limit|429", re.I)
 SIGNED_OUT = re.compile(r"log ?in|logged out|authenticat|oauth|invalid api key|401", re.I)
+# The fault of the connection or of the service, and not of the question.
+OUTAGE = re.compile(r"connection (?:error|refused|reset|closed)|(?:unable|failed|could not) to connect|fetch failed|\b(?:ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN)\b"
+                    r"|overloaded|api error:? \(?5\d\d|internal server error|service unavailable", re.I)
 KEEP = {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_GIT_BASH_PATH"}
 
 
 def clean_environment() -> dict[str, str]:
     """Without API keys or other providers, so a call can never end up on a bill."""
     return {k: v for k, v in os.environ.items() if k in KEEP or not k.startswith(("ANTHROPIC_", "CLAUDE"))}
+
+
+def reachable() -> bool:
+    if os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy"):
+        return True  # Only the proxy knows.
+    try:
+        socket.create_connection(("api.anthropic.com", 443), timeout=5).close()
+        return True
+    except OSError:
+        return False
 
 
 def find_program() -> str:
@@ -53,6 +67,8 @@ def read_output(stdout: str, stderr: str) -> dict:
             raise AILimitReached(f"The Claude limit is reached: {message}")
         if SIGNED_OUT.search(message):
             raise AIUnavailable(f"Claude Code is not signed in. Run 'claude' in a terminal once. ({message})")
+        if OUTAGE.search(message):
+            raise AIUnavailable(f"Claude cannot be reached: {message}")
     raise AIBadAnswer(f"Claude gave no usable answer: {message}")
 
 
@@ -91,6 +107,8 @@ class ClaudeCode:
         try:
             done = await asyncio.to_thread(run)
         except subprocess.TimeoutExpired:
+            if not await asyncio.to_thread(reachable):  # Without internet the program only waits.
+                raise AIUnavailable("Claude cannot be reached. Is there internet?") from None
             raise AIBadAnswer(f"Claude did not answer within {timeout:.0f} seconds.") from None
         except OSError as error:
             raise AIUnavailable(f"Claude Code could not be started: {error}") from None

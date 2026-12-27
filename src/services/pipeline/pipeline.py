@@ -15,7 +15,7 @@ from domain.recipes.card_amounts import Food as Measured, add, fit, named, share
 from domain.recipes.matching import RAW, Names, alike, dish_words, is_cooked, same_name, tokens, without_amount
 from domain.recipes.models import LONGEST_TIMER, MOST_MINUTES, MOST_PORTIONS, RecipeInput
 from domain.recipes.rules import ON_THE_SIDE, USUAL_KCAL, Calculated, Food, calculate, family
-from domain.recipes.safety import MEANWHILE, add_cue, cooking_cards, inside, mentions, raise_low, rule_for, stays_raw
+from domain.recipes.safety import MEANWHILE, add_cue, cooking_cards, hides_raw, inside, mentions, raise_low, rule_for, stays_raw
 from domain.recipes.units import ML
 from infrastructure.ai.base import AIBadAnswer, AILimitReached, AIUnavailable
 from infrastructure.ai.service import TextAI
@@ -32,7 +32,7 @@ from services.pipeline.pages import PageError, PageReader, one_way, page_text, s
 from services.pipeline.photos import PhotoFinder
 from services.pipeline.translate import is_english, translated
 from services.recipes.recalculate import FOOD_FIELDS, recalculate_recipes
-from services.recipes.recipe_service import RecipeService, as_input
+from services.recipes.recipe_service import BY_AI, RecipeService, as_input
 from services.recipes.videos import VideoFinder
 from services.settings.settings_service import PanelSettings
 
@@ -79,12 +79,62 @@ def plural(count: int, word: str) -> str:
 
 
 def as_text(cards: list[dict]) -> str:
-    return "\n".join(f"- {c['title']}: {c['text']}" + (f" Done when: {c['done_when']}" if c["done_when"] else "") for c in cards)
+    return "\n".join((f"- KEEP {n}: " if c.get("keep") else "- ") + f"{c['title']}: {c['text']}" + (f" Done when: {c['done_when']}" if c["done_when"] else "") for n, c in enumerate(cards, 1))
 
 
 def final_draft(results: dict) -> dict:
     """What AI wrote, with its corrections."""
     return results["cards"].get("draft") or results["write"]["draft"]
+
+
+CARD_NUMBERS = re.compile(r"\b(?:cards?|steps?)\s+(\d+(?:\s*(?:,|and|&|or|to|-|–)\s*\d+)*)", re.I)
+KEPT = re.compile(r"\W*KEEP (\d+)\b", re.I)
+
+
+def named_cards(wish: str) -> set[int]:
+    """ "Make cards 1 and 3-5 shorter" """
+    found = set()
+    for listed in CARD_NUMBERS.findall(wish):
+        for first, last in re.findall(r"(\d+)(?:\s*(?:to|-|–)\s*(\d+))?", listed):
+            found |= set(range(int(first), min(int(last or first), 99) + 1))
+    return found
+
+
+def last_cards(results: dict, data: RecipeInput, wish: str) -> list[dict]:
+    """The cards as the recipe has them now, for AI. "keep" is the step of a card that a person wrote or changed, so AI must not replace it."""
+    made, draft = results["cards"]["cards"], final_draft(results)["cards"]
+    now = {str(line.ingredient_id): (line.amount, line.unit) for line in data.ingredients}
+    ours = {line["ingredient_id"]: (line["amount"], line["unit"]) for line in results["match"]["lines"]}
+
+    def same(a: tuple, b: tuple) -> bool:
+        return a[1] == b[1] and abs(float(a[0] or 0) - float(b[0] or 0)) < 0.01
+
+    def untouched(card: dict, step) -> bool:
+        parts = {str(i.ingredient_id): (i.amount, i.unit) for i in step.ingredients}
+        return (
+            not card.get("step_id") and not (step.image_url and not step.image_is_ai)
+            and (card["title"], card["instruction"], card["done_when"] or None, card["duration_seconds"], card["technique_id"])
+            == (step.title, step.instruction, step.done_when or None, step.duration_seconds, str(step.technique_id) if step.technique_id else None)
+            and {i for i in card["ingredients"] if i in now} == parts.keys()
+            # When the list got another amount, the steps followed it by themselves.
+            and all(same(part, card.get("amounts", {}).get(i) or (None, None)) for i, part in parts.items() if i in ours and same(now[i], ours[i])))
+
+    free, pairs = list(range(len(made))), {}
+    for fits in (lambda n, i, step: made[n].get("step_id") == str(step.id), lambda n, i, step: untouched(made[n], step),
+                 lambda n, i, step: made[n]["title"] == step.title, lambda n, i, step: n == i and len(made) == len(data.steps)):
+        for i, step in enumerate(data.steps):
+            if i not in pairs and (found := next((n for n in free if fits(n, i, step)), None)) is not None:
+                pairs[i] = found
+                free.remove(found)
+    cards, chosen = [], named_cards(wish)
+    for i, step in enumerate(data.steps):
+        old = draft[pairs[i]] if i in pairs else None
+        if old and untouched(made[pairs[i]], step):
+            cards.append(old)
+            continue
+        cards.append({"title": step.title, "text": step.instruction, "done_when": step.done_when, "from_steps": old["from_steps"] if old else [],
+                      "ingredients": old["ingredients"] if old else [], **({} if i + 1 in chosen else {"keep": str(step.id), "draft": old})})
+    return cards
 
 
 def far_apart(ours: tuple[int, int], page: tuple[float, float]) -> bool:
@@ -642,6 +692,10 @@ class Pipeline:
                 same = ours.get(guess.same_as) if guess else None
                 if same and not (name.startswith("cooked ") and RAW.search(same.matched_to or "")):
                     found[name] = same
+                    if hides_raw(name, same.name, same.food_group):  # True for this page at most, so the name is never remembered.
+                        if rule_for(name, same.food_group, quotes[name]):
+                            problems.append(problem("match", f"The page says '{name}'. We used {same.name}. Check that it is not raw", ingredient_id=str(same.id)))
+                        continue
                     alias = {"alias": name.lower(), "ingredient_id": str(same.id)}
                     if self._same_food(name, guess, same):
                         aliases.append(alias)
@@ -783,17 +837,39 @@ class Pipeline:
             "", "Steps of the source:", *(fact_line(n, step) for n, step in enumerate(facts["steps"], 1))])
         if item.wish and (last := item.results.get("last_draft")):
             prompt += f"\n\nYour last cards:\n{as_text(last['cards'])}"
+            if any(card.get("keep") for card in last["cards"]):
+                prompt += ("\n\nA person wrote the cards marked KEEP. They stay exactly as they are. Where such a card belongs, answer with a card that has only "
+                           'its mark as the title, such as "KEEP 2", and an empty text. Every mark has to be there exactly once.')
             prompt += f"\n\nA person read them and asks for this change. The rules and facts above still apply:\n{item.wish}"
         return prompt
 
+    @staticmethod
+    def _with_kept(item: ImportItem, draft: forms.CardsDraft) -> tuple[forms.CardsDraft, dict[int, str]]:
+        """AI only says where the cards of a person belong. The checks see AI's own earlier card there, because its numbers are placeholders.
+        Also which card numbers belong to which steps of the recipe."""
+        last = item.results["last_draft"]["cards"] if item.wish and "last_draft" in item.results else []
+        wanted = {n: card for n, card in enumerate(last, 1) if card.get("keep")}
+        marks = [int(m[1]) if (m := KEPT.match(card.title)) else None for card in draft.cards]
+        if sorted(m for m in marks if m) != sorted(wanted):
+            raise AIBadAnswer("AI left out a card that you wrote yourself.")
+        cards = [card if mark is None else forms.CardDraft.model_validate(wanted[mark]["draft"] or wanted[mark]) for card, mark in zip(draft.cards, marks)]
+        return draft.model_copy(update={"cards": cards}), {n: wanted[mark]["keep"] for n, mark in enumerate(marks, 1) if mark}
+
     async def write(self, item: ImportItem) -> dict:
-        draft = await self._ask(forms.CardsDraft, "cards", forms.WRITE, self._write_prompt(item))
+        prompt = self._write_prompt(item)
+        draft = await self._ask(forms.CardsDraft, "cards", forms.WRITE, prompt)
+        try:
+            self._with_kept(item, draft)
+        except AIBadAnswer:
+            draft = await self._ask(forms.CardsDraft, "cards", forms.WRITE, f"{prompt}\n\nAn earlier answer did not have every KEEP mark exactly once. Check that.")
+            self._with_kept(item, draft)
         return {"text": f"{plural(len(draft.cards), 'card')}, with placeholders instead of numbers", "draft": draft.model_dump()}
 
     # 8. Check cards, and let AI correct them
     async def cards(self, item: ImportItem) -> dict:
         facts, lines = item.results["check"]["facts"], item.results["match"]["lines"]
-        draft = forms.CardsDraft.model_validate(item.results["write"]["draft"])
+        answer = forms.CardsDraft.model_validate(item.results["write"]["draft"])
+        draft, kept = self._with_kept(item, answer)
         async with self.sessions() as db:
             techniques = (await db.execute(select(Technique).order_by(Technique.name))).scalars().all()
             ids = [UUID(line["ingredient_id"]) for line in lines]
@@ -801,15 +877,19 @@ class Pipeline:
         best, corrected = None, 0
         for attempt in range(CORRECTIONS + 1):
             made, problems, unsafe = await self._check_cards(draft, facts, lines, techniques, ingredients)
+            for number, step_id in kept.items():
+                made[number - 1]["step_id"] = step_id
+            problems = [p for p in problems if p.get("card") not in kept]  # Nobody will read our version of these cards.
             if best and len(problems) >= len(best[2]):
                 break  # It did not help, and the same question gets the same answer.
             best, corrected = (draft, made, problems, unsafe), attempt
             if not problems or attempt == CORRECTIONS:
                 break
             try:
-                draft = await self._ask(forms.CardsDraft, "cards", forms.WRITE, "\n".join([
-                    self._write_prompt(item), "", "These cards are almost right:", as_text(draft.model_dump()["cards"]), "",
+                answer = await self._ask(forms.CardsDraft, "cards", forms.WRITE, "\n".join([
+                    self._write_prompt(item), "", "These cards are almost right:", as_text(answer.model_dump()["cards"]), "",
                     "A careful reader found these mistakes. Correct them and leave everything else as it is:", *(f"- {p['text']}" for p in problems)]))
+                draft, kept = self._with_kept(item, answer)
             except AIBadAnswer:
                 break
         draft, made, problems, unsafe = best
@@ -974,12 +1054,22 @@ class Pipeline:
             if item.recipe_id:
                 data = as_input(await service.repository.get(item.recipe_id)).model_dump(mode="json")
                 listed, ours = ({line["ingredient_id"]: (line["amount"], line["unit"]) for line in rows} for rows in (data["ingredients"], lines))
-                for step in steps:
+                current, texts = {step["id"]: step for step in data["steps"]}, {}
+                for step in data["steps"]:
+                    texts.setdefault((step["title"], step["instruction"]), step)
+                mine = {c["step_id"] for c in cards if c.get("step_id") in current}
+                for number, (step, card) in enumerate(zip(steps, cards)):
+                    if card.get("step_id") in current:
+                        steps[number] = current[card["step_id"]]
+                        continue
+                    old = texts.pop((step["title"], step["instruction"]), None)
+                    if old and old["id"] not in mine:  # The same card keeps its photo and translation.
+                        step |= {k: old[k] for k in ("id", "image_url", "image_is_ai")}
                     step["ingredients"] = [i for i in step["ingredients"] if i["ingredient_id"] in listed]
                     for i in step["ingredients"]:  # A person may have changed the amount on the list.
                         part = fit((i["amount"], i["unit"]) if i.get("amount") else None, *(whole(rows.get(i["ingredient_id"])) for rows in (ours, listed)))
                         i["amount"], i["unit"] = part or (None, None)
-                await service.save(item.recipe_id, RecipeInput.model_validate({**data, "steps": steps, "videos": data["videos"] or videos}), by=by, why="Changed by AI")
+                await service.save(item.recipe_id, RecipeInput.model_validate({**data, "steps": steps, "videos": data["videos"] or videos}), by=by, why=BY_AI)
                 return
             source = page_text(page).lower()
             fits = {"one_pan": True, "air_fryer": bool(re.search(r"air[ -]?fr", source)), "no_cook": not is_heated(facts)}

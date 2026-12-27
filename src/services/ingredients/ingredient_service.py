@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domain.exceptions import InvalidInputError
 from domain.recipes.matching import tokens
 from domain.recipes.rules import has_meat
+from domain.recipes.safety import hides_raw
 from infrastructure.database.models import Ingredient, Recipe, RecipeIngredient, StepIngredient
 from services.ingredients.foods import StartingIngredient, starting_ingredients
 from services.recipes.recalculate import recalculate_recipes
@@ -61,6 +62,8 @@ class IngredientService:
         rows = (await self.db.execute(select(Ingredient))).scalars().all()
         if not any(alias == row.name.lower() or alias in row.aliases for row in rows):
             row = next(row for row in rows if row.id == ingredient_id)
+            if hides_raw(alias, row.name, row.food_group):
+                return
             row.aliases = [*row.aliases, alias]
             await self.db.commit()
 

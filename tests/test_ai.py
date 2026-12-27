@@ -73,7 +73,7 @@ async def test_a_limit_is_not_tried_again(admin_db):
     ({"is_error": True, "subtype": "success", "result": "Claude AI usage limit reached|1790000000"}, AILimitReached),
     ({"is_error": True, "result": "Not logged in · Please run /login"}, AIUnavailable),
     ({"is_error": False, "subtype": "success", "result": "Here you go!"}, AIBadAnswer),
-    ({"is_error": True, "structured_output": GOOD, "result": "Overloaded"}, AIBadAnswer),
+    ({"is_error": True, "structured_output": GOOD, "result": "Overloaded"}, AIUnavailable),
 ])
 def test_claude_failures_are_recognised(output, error):
     with pytest.raises(error):

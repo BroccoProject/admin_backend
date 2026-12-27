@@ -11,13 +11,14 @@ from sqlalchemy import or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import selectinload
 
-from infrastructure.ai.base import AIBadAnswer, AILimitReached, AIUnavailable
+from infrastructure.ai.base import AIBadAnswer, AICannot, AILimitReached, AIUnavailable
 from infrastructure.database.connection import AsyncSessionLocal
 from infrastructure.database.connection_admin import AsyncAdminSessionLocal, engine_admin
 from infrastructure.database.models import AppSetting, ImportBatch, ImportItem
 from services.pipeline.catalogue import CatalogueReader
+from services.pipeline.checks import problem
 from services.pipeline.import_service import started_today
-from services.pipeline.pages import PageReader
+from services.pipeline.pages import NoInternet, PageReader
 from services.pipeline.photos import PhotoFinder
 from services.pipeline.pipeline import STEPS, Pipeline, Stop
 from services.recipes.recipe_service import RecipeService, as_input
@@ -28,6 +29,7 @@ from services.step_photos.step_photo_service import StepPhotoQueue
 AT_ONCE = 3
 ATTEMPTS = 3
 PHOTO_WAIT = 60  # seconds
+RESTART_WAIT = 10  # seconds
 LOCK = 720_177
 log = logging.getLogger("worker")
 
@@ -45,12 +47,25 @@ class Worker:
         self.wait_until: datetime | None = None
         self.note: str | None = None
 
-    async def run(self) -> None:
+    async def keep_running(self) -> None:
+        """An error here is mostly the database that was away for a moment. Everything starts again then, because the lock is gone too."""
+        started = False
+        while True:
+            try:
+                if not await self.run() and not started:
+                    return  # Another worker does the work.
+            except Exception:
+                log.exception("The worker starts again in %s seconds", RESTART_WAIT)
+            started = True
+            await asyncio.sleep(RESTART_WAIT)
+
+    async def run(self) -> bool:
+        """Works until something breaks. False when another worker is already running."""
         async with engine_admin.connect() as connection:
             connection = await connection.execution_options(isolation_level="AUTOCOMMIT")
             if not await connection.scalar(text(f"SELECT pg_try_advisory_lock({LOCK})")):
                 log.warning("Another worker is already running.")
-                return
+                return False
             async with AsyncAdminSessionLocal() as db:  # Left over from a crash.
                 await db.execute(update(ImportItem).where(ImportItem.status == "running").values(status="waiting"))
                 await db.commit()
@@ -58,19 +73,27 @@ class Worker:
             others = [asyncio.create_task(t) for t in (self.make_photos(), self.find_thumbnails(), self.read_sites())]  # Kept, otherwise Python may throw them away.
             tasks: set[asyncio.Task] = set()
             seen = None
-            while True:
-                for other in others:
-                    if other.done():
-                        other.result()  # Never happens, but if it does, it must not stay silent.
-                if seen is None or now() - seen > timedelta(seconds=10):
-                    seen = now()
-                    await self.show_life()
-                while len(tasks) < AT_ONCE and (item_id := await self.take()):
-                    tasks.add(asyncio.create_task(self.work(item_id)))
-                if tasks:
-                    _, tasks = await asyncio.wait(tasks, timeout=2, return_when=asyncio.FIRST_COMPLETED)
-                else:
-                    await asyncio.sleep(2)
+            try:
+                while True:
+                    for other in others:
+                        if other.done():
+                            other.result()  # Never happens, but if it does, it must not stay silent.
+                    if seen is None or now() - seen > timedelta(seconds=10):
+                        seen = now()
+                        await self.show_life()
+                    while len(tasks) < AT_ONCE and (item_id := await self.take()):
+                        tasks.add(asyncio.create_task(self.work(item_id)))
+                    if tasks:
+                        done, tasks = await asyncio.wait(tasks, timeout=2, return_when=asyncio.FIRST_COMPLETED)
+                        for task in done:
+                            task.result()  # Its result could not be saved, so the dish still says "running". A new start repairs that.
+                    else:
+                        await asyncio.sleep(2)
+            finally:
+                for task in (*others, *tasks):
+                    task.cancel()
+                await asyncio.gather(*others, *tasks, return_exceptions=True)
+                await connection.invalidate()  # Closes it for real. In the pool it would keep the lock, and the next start would wait for itself.
 
     async def make_photos(self) -> None:
         queue = StepPhotoQueue(AsyncAdminSessionLocal, self.settings)
@@ -97,6 +120,8 @@ class Worker:
         while True:
             try:
                 wait = 0 if await catalogue.next() else 5
+            except NoInternet:
+                wait = 30
             except Exception:  # For example the database is away for a moment.
                 log.exception("Recipe sites")
                 wait = 30
@@ -156,6 +181,17 @@ class Worker:
         return Pipeline(AsyncSessionLocal, AsyncAdminSessionLocal, settings, await self.text_ai(), local, self.pages, self.photos,
                         self.videos, (await self.settings.connection("youtube")).secret)
 
+    @staticmethod
+    def _give_up(item: ImportItem, status: str, message: str) -> None:
+        """A dish that was already in Review goes back there with its old cards. Otherwise its open problems would be forgotten."""
+        item.finished_at, item.message = now(), message
+        if item.recipe_id and "before" in item.results:
+            item.results = {**{k: v for k, v in item.results.items() if k not in ("before", "last_draft")}, **item.results["before"]}
+            item.problems = [*(p for p in item.problems if p["check"] != "change"), problem("change", f"AI could not make the change, so the cards are as before. {message}")]
+            item.status, item.wish = "review", None
+        else:
+            item.status = status
+
     async def work(self, item_id: UUID) -> None:
         async with AsyncAdminSessionLocal() as db:
             item = await db.get(ImportItem, item_id, options=[selectinload(ImportItem.batch)])
@@ -175,25 +211,30 @@ class Worker:
                     solved = {p["key"] for p in item.problems if p["solved"]}
                     found = {p["key"]: p for step in STEPS for p in item.results[step].get("problems", [])}
                     item.problems = [{**p, "solved": key in solved} for key, p in found.items()]
+                    item.results = {k: v for k, v in item.results.items() if k != "before"}
                     item.status, item.finished_at, item.wish = "review", now(), None
             except Stop as stop:
-                item.status, item.message, item.finished_at = stop.status, str(stop), now()
-            except (AILimitReached, AIUnavailable) as error:
+                self._give_up(item, stop.status, str(stop))
+            except AICannot as error:
+                self._give_up(item, "failed", str(error))
+            except (AILimitReached, AIUnavailable, NoInternet) as error:
                 # Not the fault of this dish, so everything waits and tries again later.
                 self.wait_until = now() + timedelta(minutes=15 if isinstance(error, AILimitReached) else 2)
                 self.note = f"{error} Trying again at {self.wait_until.astimezone():%H:%M}."
                 item.status, item.message = "waiting", self.note
                 log.warning(self.note)
             except AIBadAnswer as error:
-                item.status, item.message, item.finished_at = "failed", str(error), now()
+                self._give_up(item, "failed", str(error))
             except Exception as error:
                 log.exception("Dish %s", item_id)
                 await db.rollback()
                 item = await db.get(ImportItem, item_id, populate_existing=True)
                 item.attempts += 1
-                again = item.attempts < ATTEMPTS
-                item.status, item.message = "waiting" if again else "failed", f"Something went wrong in the panel: {type(error).__name__}: {error}"[:300]
-                item.not_before = now() + timedelta(seconds=20 * item.attempts)
+                message = f"Something went wrong in the panel: {type(error).__name__}: {error}"[:300]
+                if item.attempts < ATTEMPTS:
+                    item.status, item.message, item.not_before = "waiting", message, now() + timedelta(seconds=20 * item.attempts)
+                else:
+                    self._give_up(item, "failed", message)
             await db.commit()
             Pipeline.bases.pop(item_id, None)
 
@@ -202,6 +243,6 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="worker: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
-        asyncio.run(Worker().run())
+        asyncio.run(Worker().keep_running())
     except KeyboardInterrupt:
         pass

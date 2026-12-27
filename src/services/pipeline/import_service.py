@@ -20,9 +20,9 @@ from services.ingredients.ingredient_service import IngredientService
 from services.pipeline import forms
 from services.pipeline.checks import CHECKS, FIXABLE, not_checked, original, with_timers
 from services.pipeline.photos import Busy, PhotoFinder
-from services.pipeline.pipeline import STEPS, final_draft
+from services.pipeline.pipeline import STEPS, final_draft, last_cards
 from services.recipes.recalculate import FOOD_FIELDS
-from services.recipes.recipe_service import RecipeService
+from services.recipes.recipe_service import BY_AI, RecipeService
 from services.settings.settings_service import SettingsService
 
 OPTION_HINTS = {
@@ -285,7 +285,7 @@ class ImportService:
         for item in items:
             await self.recipes.set_status(item.recipe_id, published=True)
             await self._remember_names(item)
-            edits = select(func.count()).where(RecipeVersion.recipe_id == item.recipe_id, RecipeVersion.why.in_(("Edited", "Changed by AI")))
+            edits = select(func.count()).where(RecipeVersion.recipe_id == item.recipe_id, RecipeVersion.why.in_(("Edited", BY_AI)))
             item.status, item.changed_by_hand = "published", bool((await self.admin_db.execute(edits)).scalar_one())
             await self.admin_db.commit()
         return len(items)
@@ -314,12 +314,16 @@ class ImportService:
         texts += [f"- {c['problem']}. Every ingredient has to be on a card" for c in checks if c["key"] == "used" and not c["ok"]]
         if not texts:
             raise InvalidInputError("There is nothing here that AI can fix.")
-        await self.change(item_id, "\n".join(["Correct these mistakes and leave everything else as it is:", *texts]))
+        await self.change(item_id, "\n".join(["Correct these mistakes and leave everything else as it is:", *texts]), choose=False)
 
-    async def change(self, item_id: UUID, wish: str) -> None:
-        """AI writes the cards again. It gets the original facts, its last cards and the wish, never only the wish."""
+    async def change(self, item_id: UUID, wish: str, choose: bool = True) -> None:
+        """AI writes the cards again. It gets the original facts, the cards as they are now and the wish, never only the wish.
+        Cards that a person edited stay as they are, except when the wish names them: "make card 2 shorter"."""
         item = await self._item(item_id)
-        item.results = {**{k: v for k, v in item.results.items() if k not in ("write", "cards")}, "last_draft": final_draft(item.results)}
+        data = (await self.recipes.detail(item.recipe_id))["data"]
+        before = {k: item.results[k] for k in ("write", "cards")}  # Comes back when AI cannot do it.
+        item.results = {**{k: v for k, v in item.results.items() if k not in before}, "before": before,
+                        "last_draft": {**final_draft(item.results), "cards": last_cards(item.results, data, wish if choose else "")}}
         item.wish, item.status, item.attempts = wish.strip(), "waiting", 0
         await self.admin_db.commit()
 
