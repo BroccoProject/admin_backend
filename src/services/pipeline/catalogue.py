@@ -18,7 +18,7 @@ from services.pipeline.pages import PageError, PageReader, site_of
 from services.settings.settings_service import SettingsService
 
 SITES_NEEDED = 3
-LOOK_AT = 500  # The most common dishes. Enough to choose a balanced library from.
+LOOK_AT = 5000  # The most common dishes. 16 sites share about 1,200, so this only stops a list that got out of hand.
 AT_ONCE = 64
 TRIES = 2
 SHOWN = 200
@@ -167,11 +167,14 @@ class CatalogueService:
         rows = (await self.admin_db.execute(common_dishes().add_columns(func.array_agg(distinct(SitePage.site)), func.mode().within_group(SitePage.name))
                                             .join(DishPreview, DishPreview.dish == SitePage.dish).where(DishPreview.facts.is_not(None))
                                             .add_columns(DishPreview.facts).group_by(DishPreview.dish))).all()
-        library = (await self.db.execute(select(Recipe.title, Recipe.options))).all()
-        tried = (await self.admin_db.execute(select(ImportItem.name).where(ImportItem.status != "failed"))).scalars().all()
-        have = Counter(option for _, options in library for option in options)
+        library = (await self.db.execute(select(Recipe.id, Recipe.title, Recipe.options))).all()
+        ids = {recipe_id for recipe_id, _, _ in library}
+        runs = (await self.admin_db.execute(select(ImportItem.name, ImportItem.recipe_id).where(ImportItem.status != "failed"))).all()
+        # A dish whose recipe was deleted can be made again. Skipped and discarded ones have no recipe and stay away.
+        tried = [name for name, recipe_id in runs if recipe_id is None or recipe_id in ids]
+        have = Counter(option for _, _, options in library for option in options)
         found = new_dishes((Dish(dish, name, n, facts) for dish, n, on, name, facts in rows if not sites or set(sites) & set(on)),
-                           [*(title for title, _ in library), *tried])
+                           [*(title for _, title, _ in library), *tried])
         target = (await self.settings.settings()).target_per_option
         chosen = choose(found, have, target, count)
         shown = [*chosen, *(d for d in found if d not in chosen)][:max(SHOWN, count)]

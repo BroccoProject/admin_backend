@@ -154,6 +154,10 @@ async def test_a_dish_from_the_saved_sites_needs_no_search(kitchen):  # noqa: F8
     async with AsyncSessionLocal() as db:
         assert (await db.execute(select(Recipe.source_url).where(Recipe.title == "Chicken rice bake"))).scalar_one() == "https://b.com/easy-chicken-rice-bake/"
     assert (await kitchen.get("/sites/dishes")).json()["dishes"] == []  # We have it now.
+    async with AsyncSessionLocal() as db:
+        recipe_id = (await db.execute(select(Recipe.id).where(Recipe.title == "Chicken rice bake"))).scalar_one()
+    assert (await kitchen.delete(f"/recipes/{recipe_id}")).status_code == 204
+    assert [d["name"] for d in (await kitchen.get("/sites/dishes?count=5000")).json()["dishes"]] == ["Chicken rice bake"], "A deleted dish can be made again"
 
 
 async def test_the_limit_of_a_site_is_a_hard_stop(kitchen):  # noqa: F811
