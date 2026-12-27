@@ -21,6 +21,7 @@ from services.pipeline.pages import PageReader
 from services.pipeline.photos import PhotoFinder
 from services.pipeline.pipeline import STEPS, Pipeline, Stop
 from services.recipes.recipe_service import RecipeService, as_input
+from services.recipes.videos import VideoFinder
 from services.settings.settings_service import SettingsService
 from services.step_photos.step_photo_service import StepPhotoQueue
 
@@ -36,9 +37,10 @@ def now() -> datetime:
 
 
 class Worker:
-    def __init__(self, pages: PageReader | None = None, photos: PhotoFinder | None = None, text_ai=None):
+    def __init__(self, pages: PageReader | None = None, photos: PhotoFinder | None = None, text_ai=None, videos: VideoFinder | None = None):
         self.settings = SettingsService(AsyncAdminSessionLocal)
         self.pages, self.photos = pages or PageReader(), photos or PhotoFinder()
+        self.videos = videos or VideoFinder()
         self.text_ai = text_ai or self.settings.text_ai
         self.wait_until: datetime | None = None
         self.note: str | None = None
@@ -151,7 +153,8 @@ class Worker:
     async def _pipeline(self) -> Pipeline:
         settings = await self.settings.settings()
         local = await self.text_ai("ollama") if settings.at_limit == "local" and settings.text_service != "ollama" else None
-        return Pipeline(AsyncSessionLocal, AsyncAdminSessionLocal, settings, await self.text_ai(), local, self.pages, self.photos)
+        return Pipeline(AsyncSessionLocal, AsyncAdminSessionLocal, settings, await self.text_ai(), local, self.pages, self.photos,
+                        self.videos, (await self.settings.connection("youtube")).secret)
 
     async def work(self, item_id: UUID) -> None:
         async with AsyncAdminSessionLocal() as db:

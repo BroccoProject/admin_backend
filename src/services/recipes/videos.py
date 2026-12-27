@@ -1,3 +1,5 @@
+"""Links to YouTube videos. Only title, channel and preview picture are saved, never the video."""
+import asyncio
 import html
 import re
 from urllib.parse import parse_qs, urlparse
@@ -5,6 +7,10 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 
 from domain.exceptions import InvalidInputError
+from domain.recipes.matching import same_name
+
+MOST = 3
+COLLECTION = re.compile(r"\b\d+ (?:[\w-]+ ){0,5}(?:recipes|ways|meals|ideas|dinners|lunches|breakfasts)\b|\bmeal prep\b|\bcompilation\b|\basmr\b|\bmukbang\b|\breacts?\b", re.I)
 
 
 def read_link(link: str) -> tuple[str, int]:
@@ -43,11 +49,11 @@ async def search(words: str, key: str | None, transport: httpx.AsyncBaseTranspor
              "thumbnail_url": item["snippet"]["thumbnails"]["default"]["url"]} for item in response.json().get("items", [])]
 
 
-async def look_up(link: str) -> dict:
+async def look_up(link: str, transport: httpx.AsyncBaseTransport | None = None) -> dict:
     """Title, channel and preview picture. YouTube gives these for free and without a key."""
     video, start = read_link(link)
     try:
-        async with httpx.AsyncClient(timeout=10) as client:
+        async with httpx.AsyncClient(timeout=10, transport=transport) as client:
             response = await client.get("https://www.youtube.com/oembed",
                                         params={"url": f"https://www.youtube.com/watch?v={video}", "format": "json"})
     except httpx.HTTPError:
@@ -59,3 +65,26 @@ async def look_up(link: str) -> dict:
     data = response.json()
     return {"youtube_id": video, "title": data["title"], "channel": data.get("author_name"),
             "thumbnail_url": data.get("thumbnail_url"), "start_seconds": start, "note": None}
+
+
+class VideoFinder:
+    """Chooses videos without a person. YouTube itself says if a video exists, what it is called and who made it."""
+
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
+        self.transport = transport
+
+    async def search(self, dish: str, key: str) -> list[str]:
+        return [f"https://youtu.be/{video['youtube_id']}" for video in await search(f"{dish} recipe", key, self.transport)]
+
+    async def fitting(self, dish: str, links: list[str]) -> list[dict]:
+        """The videos about this dish, in the same order. Pages also show their newest video, or one about their cookbook."""
+        looked_up = await asyncio.gather(*(look_up(link, self.transport) for link in links[:8]), return_exceptions=True)
+        found = {}
+        for video in looked_up:
+            if isinstance(video, InvalidInputError):  # Gone, private, or not allowed in other apps.
+                continue
+            if isinstance(video, BaseException):
+                raise video
+            if same_name(dish, video["title"]) and not COLLECTION.search(video["title"]):
+                found.setdefault(video["youtube_id"], video)
+        return list(found.values())[:MOST]

@@ -17,6 +17,7 @@ from services.pipeline import checks, forms
 from services.pipeline.pages import PageError, PageReader
 from services.pipeline.photos import PhotoFinder, certain, other_spelling, shows
 from services.pipeline.pipeline import Pipeline
+from services.recipes.videos import VideoFinder
 from worker import Worker
 
 INGREDIENTS = ["300 g chicken breast, diced", "1 cup rice", "2 tbsp olive oil", "1 tbsp olive oil, for the sauce", "Salt to taste"]
@@ -45,12 +46,19 @@ def commons(index: int, title: str, credit: str, *categories: str) -> dict:
         "extmetadata": {key: {"value": value} for key, value in meta.items()}}]}
 
 
+VIDEOS = {"aaaaaaaaaaa": ("Chicken Rice Bake | easy", "Ann Cooks"), "bbbbbbbbbbb": ("My new cookbook", "Ann Cooks"),
+          "ccccccccccc": ("How to make a chicken rice bake", "Ben"), "ddddddddddd": ("12 easy chicken rice bake recipes", "Ben")}
+
+
 def web(request: httpx.Request) -> httpx.Response:
     host = request.url.host
     if host == "commons.wikimedia.org":
         return httpx.Response(200, json={"query": {"pages": {str(n): commons(n, *photo) for n, photo in enumerate([
             ("Chicken rice bake with bread", "Own work"), ("Chicken rice bake", "Own work"), ("Chicken rice bake 2", "https://unsplash.com/x", "Images from Unsplash (review needed)"),
             ("Chicken soup", "Own work")])}}})
+    if host == "www.youtube.com":
+        video = VIDEOS.get(request.url.params["url"][-11:])
+        return httpx.Response(200, json={"title": video[0], "author_name": video[1], "thumbnail_url": "https://i.ytimg.com/x.jpg"}) if video else httpx.Response(404)
     if host == "img.com":
         return httpx.Response(200, content=picture())
     if request.url.path == "/robots.txt":
@@ -84,7 +92,8 @@ class FakeAI:
     def __init__(self, **answers):
         self.prompts = []
         self.answers = {"links": {"links": [{"url": f"https://{h}/recipe", "dish": "x"} for h in [*PAGES, "refuses.com"]]}, "servings": facts(), "dish": cards(),
-                        "differences": {"differences": []}, "foods": {"foods": []}, "names": {"names": []}, "good": {"good": [2]}} | answers
+                        "differences": {"differences": []}, "foods": {"foods": []}, "names": {"names": []}, "good": {"good": [2]},
+                        "named": {"named": []}, "lines": {"lines": []}, "videos": {"videos": []}} | answers
 
     async def answer(self, question, timeout):
         self.prompts.append(question.prompt)
@@ -109,7 +118,7 @@ async def work(ai: FakeAI, transport=web) -> None:
         return TextAI(ai, AsyncAdminSessionLocal)
 
     transport = httpx.MockTransport(transport)
-    worker = Worker(PageReader(transport), PhotoFinder(transport), text_ai)
+    worker = Worker(PageReader(transport), PhotoFinder(transport), text_ai, VideoFinder(transport))
     while item := await worker.take():
         await worker.work(item)
 
@@ -202,6 +211,11 @@ async def test_a_page_with_many_versions_in_one_list_is_not_the_base(kitchen):
     await run(kitchen, FakeAI(), transport=versions)
     item = (await kitchen.get("/imports/review")).json()[0]
     assert (await kitchen.get(f"/imports/review/{item['id']}")).json()["base"]["site"] != "a.com"
+    await kitchen.post("/recipes/delete", json={"ids": [(await kitchen.get(f"/imports/review/{item['id']}")).json()["recipe"]["id"]]})
+    started = await kitchen.post("/imports", json={"lines": ["Chicken rice bake"], "sites": ["a.com"]})
+    await work(FakeAI(), versions)
+    only = (await kitchen.get(f"/imports/{started.json()['id']}")).json()["items"][0]
+    assert only["state"] == "failed" and "several versions" in only["message"], "Also when it is the only page of the chosen sites"
 
 
 async def test_how_long_food_keeps_is_not_a_timer(kitchen):
@@ -215,6 +229,121 @@ async def test_how_long_food_keeps_is_not_a_timer(kitchen):
     detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
     assert "3 days" in detail["cards"][2]["instruction"] and detail["cards"][2]["duration_seconds"] is None
     assert detail["recipe"]["data"]["skills"], "AI named none, so code did"
+
+
+def pages_with(ingredients=INGREDIENTS, last=STEPS[2], extra=""):
+    def answer(request):
+        page = html("Chicken rice bake", ingredients).replace(STEPS[2], last).replace("<body>", f"<body>{extra}")
+        return httpx.Response(200, html=page) if request.url.host in PAGES and request.url.path == "/recipe" else web(request)
+    return answer
+
+
+def facts_with(quote: str, name: str, amount=None, unit=None) -> dict:
+    """The salt line becomes another one."""
+    changed = facts()
+    changed["ingredients"][4] = {"name": name, "amount": amount, "unit": unit, "prep": None, "quote": quote}
+    return changed
+
+
+def estimate(grams, counted=False, line=4, **values) -> dict:
+    return {"lines": {"lines": [{"line": line, "grams": grams, "counted": counted, "kcal": 155, "protein_g": 13, "carbs_g": 1, "fat_g": 11, **values}]}}
+
+
+@pytest.mark.parametrize("quote, name, amount, unit, answer, line, note, question", [
+    ("1 large scoop feta", "feta", "1", "large scoop", estimate(68), (70, "g"), "1 large scoop", "The page says '1 large scoop feta'. We estimated 70 g"),
+    ("½ recipe homemade feta", "feta", "½", "recipe", estimate(121), (120, "g"), None, "The page says '½ recipe homemade feta'. We estimated 120 g"),
+    ("12 feta", "feta", "12", None, estimate(96, True), (12, "piece"), None, "'12 feta': we estimated that one weighs 8 g"),
+    ("feta", "feta", None, None, estimate(98), (100, "g"), None, "The page does not say how much feta it needs. We estimated 100 g"),
+    ("avocado", "avocado", None, None, estimate(160), (1, "piece"), None, "The page does not say how much avocado it needs. We estimated 1 piece (150 g)"),
+    ("note: feta is nice too", "feta", None, None, estimate(0), (None, None), "optional", "'note: feta is nice too' looks like a note. We made feta optional and count nothing for it"),
+])
+async def test_what_the_page_leaves_open_is_estimated(kitchen, quote, name, amount, unit, answer, line, note, question):
+    await ingredient(kitchen, "feta", food_group="dairy", kcal=265, protein_g=14, grams_per_piece=None)
+    await ingredient(kitchen, "avocado", food_group="fruit", kcal=160, protein_g=2, grams_per_piece=150)
+    ai = FakeAI(servings=facts_with(quote, name, amount, unit), **answer)
+    item = (await run(kitchen, ai, transport=pages_with([*INGREDIENTS[:4], quote])))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    assert [p["text"] for p in detail["problems"]] == [question] and item["state"] == "check"
+    made = detail["recipe"]["data"]["ingredients"][3]
+    assert (made["amount"], made["unit"], made["prep_note"]) == (*line, note)
+    assert detail["recipe"]["calculated"]["kcal"], "It can be calculated right away"
+    after = (await kitchen.post(f"/imports/review/{item['id']}/solve", json={"key": detail["problems"][0]["key"]})).json()
+    assert all(p["solved"] for p in after["problems"]) and all(c["ok"] for c in after["recipe"]["checks"])
+
+
+@pytest.mark.parametrize("kcal, amount", [(590, None), (900, 200), (None, 200)])
+async def test_a_topping_that_the_page_does_not_count_is_only_served(kitchen, kcal, amount):
+    await ingredient(kitchen, "feta", food_group="dairy", kcal=265, protein_g=14, grams_per_piece=None)
+    given = pages_with([*INGREDIENTS[:4], "feta"])
+
+    def page(request):
+        answer = given(request)
+        return httpx.Response(200, html=answer.text.replace('"recipeYield"', f'"nutrition": {{"calories": "{kcal} kcal"}}, "recipeYield"')) \
+            if kcal and request.url.host in PAGES and request.url.path == "/recipe" else answer
+    item = (await run(kitchen, FakeAI(servings=facts_with("feta", "feta"), **estimate(200)), transport=page))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    feta = detail["recipe"]["data"]["ingredients"][3]
+    assert (feta["amount"], feta["prep_note"], len(detail["problems"])) == ((None, "to serve", 0) if amount is None else (200, None, 1)), detail["recipe"]["calculated"]
+
+
+async def test_changing_an_estimate_answers_it(kitchen):
+    await ingredient(kitchen, "feta", food_group="dairy", kcal=265, protein_g=14, grams_per_piece=None)
+    item = (await run(kitchen, FakeAI(servings=facts_with("feta", "feta"), **estimate(98)), transport=pages_with([*INGREDIENTS[:4], "feta"])))["items"][0]
+    data = (await kitchen.get(f"/imports/review/{item['id']}")).json()["recipe"]
+    for change, solved in (({"description": "Other words."}, False), ({"ingredients": [{**i, "amount": 60} if i["unit"] == "g" and i["amount"] == 100 else i for i in data["data"]["ingredients"]]}, True)):
+        saved = await kitchen.put(f"/recipes/{data['id']}", json={**data["data"], **change})
+        assert saved.status_code == 200, saved.text
+        assert (await kitchen.get(f"/imports/review/{item['id']}")).json()["problems"][0]["solved"] is solved
+
+
+@pytest.mark.parametrize("values, known", [({}, True), ({"kcal": 900}, False)])
+async def test_unknown_food_gets_estimated_values(kitchen, values, known):
+    quote = "2 tbsp grillkrydda (or all spice)"
+    foods = {"foods": [{"name": "grillkrydda (or all spice)", "same_as": None, "food_entry": None, "food_group": "condiment", "contains_meat": False, "allergens": []}]}
+    ai = FakeAI(servings=facts_with(quote, "grillkrydda (or all spice)", "2", "tbsp"), foods=foods, **estimate(30, **values))
+    item = (await run(kitchen, ai, transport=pages_with([*INGREDIENTS[:4], quote])))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    failed = [c["problem"] for c in detail["recipe"]["checks"] if not c["ok"]]
+    assert detail["problems"] == [] and detail["recipe"]["data"]["ingredients"][3]["unit"] == "tbsp", "The page says how much it is"
+    if known:
+        assert failed == ["Not confirmed: grillkrydda (155 kcal and 13 g protein in 100 g)"] and detail["ingredients"][3]["matched_to"] == "Estimated by AI"
+    else:
+        assert "grillkrydda has no nutrition values" in failed, "900 kcal do not fit 13 g protein, 1 g carbs and 11 g fat"
+
+
+@pytest.mark.parametrize("answer, added, question", [
+    ({"kind": "on the list", "line": 2, "grams": None}, None, None), ({"kind": "made here", "line": None, "grams": None}, None, None),
+    ({"kind": "only an idea", "line": None, "grams": None}, None, None),
+    ({"kind": "missing", "line": None, "grams": 95}, (95, "g"), "The steps use lettuce, but the page's list does not have it. We added 95 g"),
+    ({"kind": "on the list", "line": 40, "grams": None}, None, "The steps name something that is not on the ingredient list: lettuce"),
+    ({"kind": "missing", "line": None, "grams": None}, None, "The steps name something that is not on the ingredient list: lettuce")])
+async def test_food_that_only_the_steps_name(kitchen, answer, added, question):
+    await ingredient(kitchen, "lettuce", food_group="vegetable", kcal=15, protein_g=1, grams_per_piece=None)
+    last = "Put the lettuce on top."
+    given = facts()
+    given["steps"][2] = {**given["steps"][2], "action": last, "quote": last}
+    ai = FakeAI(servings=given, named={"named": [{"number": 1, **answer}]})
+    item = (await run(kitchen, ai, transport=pages_with(last=last)))["items"][0]
+    detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
+    assert [p["text"] for p in detail["problems"]] == ([question] if question else [])
+    assert [(i["amount"], i["unit"]) for i in detail["recipe"]["data"]["ingredients"][4:]] == ([added] if added else [])
+    assert sum("Foods to explain:\n1. 'lettuce' in 'Put the lettuce on top.'" in p for p in ai.prompts) == 1
+
+
+async def test_videos_come_from_the_pages_or_from_a_search(kitchen):
+    shown = '<iframe src="https://www.youtube.com/embed/bbbbbbbbbbb"></iframe><script>{"embedUrl":"https:\\/\\/www.youtube.com\\/embed\\/aaaaaaaaaaa?x=1"}</script>'
+    ai = FakeAI()
+    item = (await run(kitchen, ai, transport=pages_with(extra=shown)))["items"][0]
+    videos = (await kitchen.get(f"/imports/review/{item['id']}")).json()["recipe"]["data"]["videos"]
+    assert [(v["youtube_id"], v["title"], v["channel"]) for v in videos] == [("aaaaaaaaaaa", "Chicken Rice Bake | easy", "Ann Cooks")]
+    assert not any("YouTube" in p for p in ai.prompts), "A search is only needed when no page has a video"
+
+    await kitchen.post("/recipes/delete", json={"ids": [(await kitchen.get(f"/imports/review/{item['id']}")).json()["recipe"]["id"]]})
+    links = ["https://youtu.be/zzzzzzzzzzz", "https://www.youtube.com/watch?v=ddddddddddd", "https://vimeo.com/1", "https://www.youtube.com/watch?v=ccccccccccc"]
+    ai = FakeAI(videos={"videos": [{"url": link, "title": "Chicken rice bake"} for link in links]})
+    item = (await run(kitchen, ai))["items"][0]
+    videos = (await kitchen.get(f"/imports/review/{item['id']}")).json()["recipe"]["data"]["videos"]
+    assert [v["youtube_id"] for v in videos] == ["ccccccccccc"], "The others do not exist, are a collection, or are not on YouTube"
 
 
 async def test_another_dish_with_the_same_name_does_not_count(kitchen):
@@ -266,7 +395,7 @@ async def test_new_ingredients_wait_for_a_person(kitchen):
     item = (await run(kitchen, FakeAI(servings=changed, foods=foods), transport=other_names))["items"][0]
     detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
     assert detail["problems"] == [], "The same kind of food with the same allergens is no reason to ask"
-    assert "Not confirmed: poussin" in [c["problem"] for c in detail["checks"]]
+    assert any(c["problem"].startswith("Not confirmed: poussin (") for c in detail["checks"]), "With the values, so nobody has to look them up"
 
     async def names() -> list[str]:
         return next(i for i in (await kitchen.get("/ingredients")).json() if i["name"] == "white rice")["aliases"]
@@ -299,7 +428,7 @@ async def test_a_reached_limit_waits_and_continues_at_the_same_step(kitchen):
     asked = len(ai.prompts)
     await work(ai)
     assert (await kitchen.get(f"/imports/{result['id']}")).json()["items"][0]["state"] == "ready"
-    assert len(ai.prompts) - asked == 4, "Facts, cards, comparing and the photo. Finding pages is not done again"
+    assert len(ai.prompts) - asked == 5, "Facts, cards, comparing, the photo and the videos. Finding pages is not done again"
 
 
 async def test_one_broken_dish_does_not_stop_the_others(kitchen):
@@ -503,6 +632,7 @@ def test_numbers_in_cards_read_well():
     slots = {"n1": {"label": "0.75 teaspoon"}, "n2": {"label": "2–2.5 cm cubes"}, "n3": {"label": "0.25-cupfuls"}, "n4": {"label": "1.5 tablespoons"}}
     assert checks.fill_in("Sprinkle {n1} on.", slots) == "Sprinkle ¾ teaspoon on."
     assert checks.fill_in("Cut it into cubes of {n2}.", slots) == "Cut it into cubes of 2–2.5 cm."
+    assert checks.fill_in("Blend some of the beans with some of the broth.", slots) == "Blend some of the beans with some of the broth."
     assert checks.fill_in("Drop it in {n3}, with {n4}.", slots) == "Drop it in ¼-cupfuls, with 1½ tablespoons."
 
 

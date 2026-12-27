@@ -110,7 +110,8 @@ def calculate(foods: list[Food], servings: int | None, minutes: int | None, meth
 
 def publish_checks(recipe, foods: list[Food], problems: list[str], used: set[str]) -> list[dict]:
     """What has to be right before people see the recipe. "used" holds the names of ingredients that a step mentions."""
-    unconfirmed = [f.name for f in foods if not f.confirmed]
+    unconfirmed = [f"{f.name} ({float(f.kcal):.0f} kcal and {float(f.protein_g):.0f} g protein in 100 g)" if f.has_values else f.name
+                   for f in foods if not f.confirmed]
     unused = [f.name for f in foods if f.name not in used]
     own_photo = (recipe.image_url or "").startswith("/media/") and not recipe.image_source_url
     empty_steps = [str(i) for i, s in enumerate(recipe.steps, 1) if not (s.title and s.instruction)]

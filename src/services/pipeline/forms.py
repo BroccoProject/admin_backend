@@ -84,6 +84,51 @@ food_entry: the number of the entry with the same nutrition, raw and plain unles
 Never choose something only because the words look alike: "chicken broth" is not chicken."""
 
 
+class NamedFood(BaseModel):
+    number: int
+    kind: Literal["on the list", "made here", "only an idea", "missing"]
+    line: int | None
+    grams: float | None
+
+
+class NamedFoods(BaseModel):
+    named: list[NamedFood]
+
+
+NAMED = """The steps of a recipe name some foods that code did not find on its ingredient list. Say what each one is.
+kind:
+- "on the list": a line of the list means the same food, under another, wider or narrower name. "Lettuce" is the line with salad greens,
+  "pasta" is the line with lasagne sheets. line: the number of that line.
+- "made here": it is the dish itself, a part of its name, or something that is mixed or cooked from the list, such as "banana bread",
+  "the dressing" or a "taco seasoning" made of the listed spices.
+- "only an idea": the dish is complete without it. The page suggests it for serving, wrapping, swapping or storing.
+- "missing": the cook needs it for this dish, and no line of the list means it.
+grams: only for "missing", your best estimate of how many grams the whole recipe needs. Otherwise null."""
+
+
+class Estimate(BaseModel):
+    line: int
+    grams: float
+    counted: bool
+    kcal: float
+    protein_g: float
+    carbs_g: float
+    fat_g: float
+
+
+class Estimates(BaseModel):
+    lines: list[Estimate]
+
+
+ESTIMATE = """Some lines of a recipe do not say how much they are, or our food list does not know the food. Estimate what is missing. A person checks it.
+grams: what the whole line weighs for the whole recipe, as it is written there. Think of the portions, the other ingredients and usual sizes.
+"1 recipe roasted chickpeas" is one usual batch of them, "1 scoop protein powder" is about 30 g, "3 dates" are about 25 g.
+grams is 0 only if the line is a note or a title, so nothing is added because of it.
+counted: true only if people count this food in pieces that all have about the same size, such as dates or dumpling wrappers.
+False for a scoop, a jar, a batch, a spoon or a recipe.
+kcal, protein_g, carbs_g, fat_g: the nutrition of 100 g of this food as the line weighs it, like on a package."""
+
+
 class WrongLine(BaseModel):
     line: int
     kind: Literal["another food", "wrong weight", "not all of it is eaten"]
@@ -172,6 +217,20 @@ LOOK = """You choose the photo for a recipe. The picture shows photos in a grid,
 good: the numbers of the photos that clearly show this dish, cooked and ready to eat, as the main thing in the photo. The best one first.
 A good photo has the main ingredients of the recipe, looks tasty and has no writing on it. Leave out other dishes, raw food, packages and menus,
 and plates where something else takes up most of the space. If you are not sure about a photo, leave it out. An empty list is fine."""
+
+
+class FoundVideo(BaseModel):
+    url: str
+    title: str
+
+
+class FoundVideos(BaseModel):
+    videos: list[FoundVideo]
+
+
+VIDEOS = """You find cooking videos. Search the web once or twice, only on youtube.com. Return only links that appeared in the search results.
+Each link leads to one single YouTube video that shows how to cook the wanted dish, never to a channel, a playlist or a collection of recipes.
+The best match comes first."""
 
 
 class DishNames(BaseModel):

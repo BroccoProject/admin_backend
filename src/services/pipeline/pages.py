@@ -23,6 +23,7 @@ LONGEST_PAUSE = 10
 CLAUDE = ("ClaudeBot", "Claude-User", "Claude-SearchBot", "Claude-Web", "anthropic-ai")
 NO_RECIPES = re.compile(r"image|video|categor|tag|author|product|stor(?:y|ies)|news|event|local", re.I)
 RECIPES = re.compile(r"post|recipe|article", re.I)
+YOUTUBE = re.compile(r"(?:youtube(?:-nocookie)?\.com/(?:embed/|watch\?v=|shorts/)|youtu\.be/|(?:img\.youtube|i\.ytimg)\.com/vi(?:_webp)?/)([\w-]{11})(?![\w-])")
 
 
 class PageError(Exception):
@@ -176,6 +177,7 @@ def extract(html: str, url: str) -> dict:
         "servings": int(servings[0]) if servings else None, "minutes": int(minutes) if minutes else None,
         "ratings": int(get("ratings_count") or 0), "category": str(get("category") or ""),
         "protein": first_number((get("nutrients") or {}).get("proteinContent")), "kcal": first_number((get("nutrients") or {}).get("calories")),
+        "videos": list(dict.fromkeys(YOUTUBE.findall(html.replace("\\/", "/"))))[:6],
     }
     if len(result["ingredients"]) < 2 or len(result["steps"]) < 2:
         raise PageError("The recipe on this page is not complete")

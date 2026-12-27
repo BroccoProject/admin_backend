@@ -146,7 +146,7 @@ DURATION = re.compile(rf"{RANGE}[\s-]*(seconds?|secs?|minutes?|mins?|hours?|hrs?
 def read_time(text: str) -> tuple[int, str] | None:
     """Seconds for the timer (the shorter time, so people look in time) and the text to show."""
     text = plain(text)
-    text = re.sub(r"\b(?:an?|one) (?=(?:hour|minute|day))", "1 ", re.sub(r"\bhalf (?:an? )hour", "30 minutes", text))
+    text = re.sub(r"\b(?:an?|one|another) (?=(?:hour|minute|day))", "1 ", re.sub(r"\bhalf (?:an? )hour", "30 minutes", text))
     text = re.sub(r"\b(" + "|".join(w for w in WORDS if w not in ("a", "an", "zero")) + r")\b(?=\s*(?:-|to|or|sec|min|hour))",
                   lambda m: str(WORDS[m[1]]), text)
     text = re.sub(r"overnight", "8 hours", text)
@@ -207,12 +207,13 @@ def in_centimetres(text: str) -> str:
         return "–".join(dict.fromkeys(values)) + " cm"
 
     def both(match: re.Match) -> str:
-        sides, inches = [int(match[1]), int(match[2])], re.search(r"inch|\"", match[0])
-        return " x ".join(f"{side * 2.54:.0f}" for side in sides) + " cm" if all(5 <= side <= 18 for side in sides) and (inches or not known) else match[0]
+        sides, inches = [float(match[1]), float(match[2])], re.search(r"inch|\"", match[0])
+        fits = inches or not known and all(5 <= side <= 18 for side in sides)
+        return " x ".join(f"{side * 2.54:.0f}" for side in sides) + " cm" if fits else match[0]
 
     text = plain(text)
     known = re.search(r"\d\s*(?:cm|centimet)", text)
-    text = re.sub(r"\b(\d{1,2})[\s-]*(?:inch(?:es)?|\")?\s*(?:x|by|×)\s*(\d{1,2})\b(?:[\s-]*(?:inch(?:es)?\b|\"))?", both, text)
+    text = re.sub(r"(?<![\d.])(\d{1,2}(?:\.\d+)?)[\s-]*(?:inch(?:es)?|\")?\s*(?:x|by|×)\s*(\d{1,2}(?:\.\d+)?)\b(?:[\s-]*(?:inch(?:es)?\b|\"))?", both, text)
     return re.sub(rf"{RANGE}[\s-]*(?:inch(?:es)?\b|\"|in\b)", metric, text)
 
 

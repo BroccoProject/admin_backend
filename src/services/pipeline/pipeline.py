@@ -9,13 +9,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from domain.exceptions import InvalidInputError
-from domain.recipes.amounts import CONTAINERS, piece_weight, plain, read_amount
+from domain.recipes.amounts import CONTAINERS, NUMBER, neat, piece_weight, plain, read_amount
 from domain.recipes.matching import RAW, Names, alike, dish_words, is_cooked, same_name, tokens, without_amount
 from domain.recipes.models import LONGEST_TIMER, RecipeInput
 from domain.recipes.rules import ON_THE_SIDE, PROTEIN_NAMES, Calculated, Food, calculate
 from domain.recipes.safety import add_cue, inside, mentions, rule_for
 from domain.recipes.units import ML
-from infrastructure.ai.base import AIBadAnswer, AILimitReached
+from infrastructure.ai.base import AIBadAnswer, AILimitReached, AIUnavailable
 from infrastructure.ai.service import TextAI
 from infrastructure.database.models import ImportItem, Ingredient, Recipe, Technique
 from services.ingredients.foods import search_foods, usual_density
@@ -27,14 +27,16 @@ from services.pipeline.checks import (
 )
 from services.pipeline.pages import PageError, PageReader, page_text, site_of
 from services.pipeline.photos import PhotoFinder
-from services.recipes.recalculate import FOOD_FIELDS
+from services.recipes.recalculate import FOOD_FIELDS, recalculate_recipes
 from services.recipes.recipe_service import RecipeService, as_input
+from services.recipes.videos import VideoFinder
 from services.settings.settings_service import PanelSettings
 
 STEPS = {
     "find": ("Find pages", "Code, or AI"), "read": ("Read pages", "Code"), "base": ("Choose base recipe", "Code"),
     "facts": ("Copy facts", "AI"), "check": ("Check facts", "Code"), "match": ("Match and calculate", "Code"),
     "write": ("Write cards", "AI"), "cards": ("Check and correct cards", "Code and AI"), "photos": ("Find photos", "Code and AI"),
+    "videos": ("Find videos", "Code, or AI"),
 }
 COLOUR = re.compile(r"\b(?:red|green|yellow|orange)\b", re.I)
 SPICE = re.compile(r"black|white|ground|grind|crack|corn|mill|turn|twist|dash|shake", re.I)
@@ -51,6 +53,7 @@ PREHEAT = re.compile(r"\bpre-?heat\w*\b", re.I)
 REHEATED = re.compile(r"\b(?:heated|hot|warm|warmed)\b[^.]*\bthrough\b", re.I)  # Then it was cooked on an earlier card.
 DONE = re.compile(r"\b(cooked|done|pink|opaque|see-through|through|no longer red)\b", re.I)
 CORRECTIONS = 2
+HEAVIEST = 5000  # Grams. An estimate above this is a mistake.
 
 
 class Stop(Exception):
@@ -90,6 +93,36 @@ def far_apart(ours: tuple[int, int], page: tuple[float, float]) -> bool:
     return abs(ours[0] - page[0]) >= 50 and off(ours[0], page[0]) or abs(ours[1] - page[1]) >= 10 and off(ours[1], page[1])
 
 
+def poured(food: Ingredient) -> bool:
+    return bool(food.food_group in ("liquid", "condiment") or re.search(r"oil|milk|buttermilk|\bcream$", food.name))
+
+
+def as_amount(food: Ingredient, grams: float) -> tuple[float, str]:
+    """An estimated weight the way a cook measures this food: pieces of avocado, millilitres of milk, grams of everything else."""
+    piece, density = float(food.grams_per_piece or 0), float(food.grams_per_ml or 0)
+    if piece and grams >= 0.4 * piece:
+        return max(round(grams / piece * 2) / 2, 0.5), "piece"
+    return (neat(grams / density), "ml") if density and poured(food) else (neat(grams), "g")
+
+
+def amount_text(amount: float, unit: str, grams: float | None) -> str:
+    if unit == "piece":
+        return f"{amount:g} piece{'s' * (amount > 1)} ({neat(grams):g} g)" if grams else f"{amount:g} piece{'s' * (amount > 1)}"
+    return f"{amount:g} {unit}"
+
+
+def measure(quote: str, name: str) -> str | None:
+    """How the page measures it, such as "1 large scoop" of "1 large scoop vanilla ice cream". A cook may still want to know."""
+    before = plain(quote).split(plain(name).split(" ")[0])[0].strip(" (")
+    return before if re.fullmatch(rf"{NUMBER} [a-z]+(?: [a-z]+)?", before) and not re.search(r"\b(?:recipe|batch|portion|serving|homemade)", before) else None
+
+
+def right_values(e: forms.Estimate) -> bool:
+    """Fat, carbohydrates and protein have to add up to the energy, otherwise the numbers are made up."""
+    parts = (e.protein_g, e.carbs_g, e.fat_g)
+    return min(parts) >= 0 and sum(parts) <= 101 and abs(4 * e.protein_g + 4 * e.carbs_g + 9 * e.fat_g - e.kcal) <= 0.25 * e.kcal + 20
+
+
 def in_this_line(names: Names, name: str, known: Ingredient | None, fact: dict) -> tuple[str, Ingredient | None]:
     """The line of the page can say more than the name: the colour of a pepper, whether a thigh has its skin, or that rice is cooked."""
     if known is None:
@@ -113,9 +146,11 @@ class Pipeline:
     bases: dict[UUID, str] = {}
 
     def __init__(self, sessions: async_sessionmaker[AsyncSession], admin_sessions: async_sessionmaker[AsyncSession],
-                 settings: PanelSettings, ai: TextAI, local_ai: TextAI | None, pages: PageReader, photos: PhotoFinder):
+                 settings: PanelSettings, ai: TextAI, local_ai: TextAI | None, pages: PageReader, photos: PhotoFinder,
+                 videos: VideoFinder | None = None, youtube_key: str | None = None):
         self.sessions, self.admin_sessions, self.settings = sessions, admin_sessions, settings
         self.ai, self.local_ai, self.pages, self.photo_finder = ai, local_ai, pages, photos
+        self.video_finder, self.youtube_key = videos, youtube_key
 
     async def _ask(self, form, task: str, system: str, prompt: str, web_search: bool = False, picture: bytes | None = None):
         question = {"task": task, "version": forms.VERSION, "system": system, "prompt": prompt, "web_search": web_search, "picture": picture}
@@ -230,16 +265,20 @@ class Pipeline:
         candidates = [given] if given else [p for p in named if used[p["site"]] < limit and (not chosen or p["site"] in chosen)]
         if named and not candidates:
             raise Stop("failed", f"No usable recipe on {', '.join(chosen)}." if chosen else f"All sites with this dish already have {limit} recipes.")
-        best, best_points, best_group = None, -1.0, []
+        best, best_points, best_group, mixed = None, -1.0, [], 0
         for page in candidates:
             group = [p for p in named if p is not page and same(page, p)]
             readable = sum(read_amount(line) is not None for line in page["ingredients"]) / max(len(page["ingredients"]), 1)
             # A page with far more ingredients than the others often has several versions of the dish in one list.
             sizes = sorted(len(p["ingredients"]) for p in group)
-            versions = bool(sizes) and len(page["ingredients"]) > 1.6 * sizes[len(sizes) // 2] + 2
-            points = (len(group) + 2 * bool(page["servings"]) + 2 * bool(page["minutes"]) + 3 * readable + math.log10(page["ratings"] + 1) - 6 * versions)
+            if sizes and not given and len(page["ingredients"]) > 1.6 * sizes[len(sizes) // 2] + 2:
+                mixed += 1
+                continue
+            points = len(group) + 2 * bool(page["servings"]) + 2 * bool(page["minutes"]) + 3 * readable + math.log10(page["ratings"] + 1)
             if points > best_points:
                 best, best_points, best_group = page, points, group
+        if mixed and best is None:
+            raise Stop("failed", "The page has several versions of this dish in one list, and recipes are never mixed. Try it with other websites, or with a link.")
         sites = {p["site"] for p in best_group} | ({best["site"]} if best and best["site"] else set())
         if len(sites) < SITES_NEEDED:
             raise Stop("failed", f"Not confirmed as a real dish. Only {len(sites)} of {SITES_NEEDED} needed sites have a complete recipe like this.")
@@ -273,7 +312,6 @@ class Pipeline:
         page, facts = item.results["base"]["page"], forms.Facts.model_validate(item.results["facts"]["facts"])
         problems = fact_problems(facts, page_text(page), page)
         clean = clean_facts(facts, page)
-        problems += [problem("numbers", f"The page does not say how much this is: '{i['quote'][:80]}'") for i in clean["ingredients"] if i["unclear"]]
         return {"text": plural(len(problems), "problem") if problems else "Every quote and number is on the page", "facts": clean, "problems": problems}
 
     # 6. Match ingredients and calculate
@@ -286,7 +324,7 @@ class Pipeline:
             listed = {word for i in facts["ingredients"] for word in tokens(i["quote"])} | {w for i in known for w in tokens(i.name)}
             names = Names.build((i, i.name, i.aliases) for i in every)
             also_listed = {i.id for fact in facts["ingredients"] for i in names.in_text(fact["quote"])} | {i.id for i in known}
-            missing = []
+            named_only: dict[Ingredient, tuple[str, str]] = {}
             for sentence in (s for step in facts["steps"] for s in sentences(step["quote"])):
                 named, optional, serving = names.in_text(sentence), OPTIONAL.search(sentence), SERVING.search(sentence)
                 if serving:  # "Serve with lemon wedges": nobody needs to know how many.
@@ -302,16 +340,127 @@ class Pipeline:
                         lines.append({**self._line(extra, None, None, "optional" if optional else None, "Only named in the steps", []), "word": " ".join(words)})
                         also_listed.add(extra.id)
                         listed |= {words[-1]}
-                    elif extra.name not in missing:
-                        missing.append(extra.name)
-            if missing:
-                problems.append(problem("unlisted", f"The steps name something that is not on the ingredient list: {', '.join(missing)}"))
-            foods = [Food(name=i.name, amount=line["amount"], unit=line["unit"], prep_note=line["prep_note"], **{k: getattr(i, k) for k in FOOD_FIELDS})
-                     for line in lines for i in every if str(i.id) == line["ingredient_id"]]
+                    else:
+                        named_only.setdefault(extra, (" ".join(words), sentence))
+            by_id = {str(i.id): i for i in every}
+            if named_only:
+                problems += await self._named_only(item.name, facts, lines, named_only)
+            problems += await self._estimate(db, item.name, facts, lines, by_id)
+            self._only_toppings(page, facts, lines, by_id, problems)
+            foods = [self._food(line, by_id[line["ingredient_id"]]) for line in lines]
         result = calculate(foods, facts["servings"], facts["minutes"], [], [])
         problems += await self._compare_nutrition(page, foods, lines, result, facts["servings"])
         text = f"{result.protein_g} g protein, {result.kcal} kcal" if result.kcal is not None else "; ".join(result.problems)[:200]
         return {"text": text, "lines": lines, "problems": problems, "source": page["url"], "aliases": aliases}
+
+    @staticmethod
+    def _food(line: dict, ingredient: Ingredient) -> Food:
+        return Food(name=ingredient.name, amount=line["amount"], unit=line["unit"], prep_note=line["prep_note"], **{k: getattr(ingredient, k) for k in FOOD_FIELDS})
+
+    @staticmethod
+    def _listed(lines: list[dict]) -> list[str]:
+        return [f"{n}. {'; '.join(line['quotes']) if line['facts'] else line['name']}" for n, line in enumerate(lines, 1)]
+
+    @staticmethod
+    def _estimated(line: dict, text: str) -> dict:
+        """A question with its answer already filled in. Changing the amount in the editor answers it too."""
+        return problem("estimate", text, **{key: line[key] for key in ("ingredient_id", "amount", "unit")})
+
+    async def _named_only(self, dish: str, facts: dict, lines: list[dict], named: dict[Ingredient, tuple[str, str]]) -> list[dict]:
+        """Foods that only the steps name. Mostly the list has them under another name, or the page only has an idea for serving.
+        What is really missing goes on the list, with an estimated amount."""
+        answer = await self._ask(forms.NamedFoods, "named", forms.NAMED, "\n".join([
+            f"Dish: {dish}, {facts['servings'] or 'unknown number of'} portions", "", "Ingredient list:", *self._listed(lines), "", "Steps:", *(f"- {s['quote']}" for s in facts["steps"]),
+            "", "Foods to explain:", *(f"{n}. '{words}' in '{sentence}'" for n, (words, sentence) in enumerate(named.values(), 1))]))
+        said, count, problems = {f.number: f for f in answer.named}, len(lines), []
+        for number, (food, (words, _)) in enumerate(named.items(), 1):
+            about = said.get(number)
+            if about and (about.kind in ("made here", "only an idea") or about.kind == "on the list" and 1 <= (about.line or 0) <= count):
+                continue
+            if not about or not 0 < (about.grams or 0) <= HEAVIEST:
+                problems.append(problem("unlisted", f"The steps name something that is not on the ingredient list: {food.name}"))
+                continue
+            line = {**self._line(food, *as_amount(food, about.grams), None, "Only named in the steps", []), "word": words}
+            lines.append(line)
+            problems.append(self._estimated(line, f"The steps use {food.name}, but the page's list does not have it. "
+                                                  f"We added {amount_text(line['amount'], line['unit'], self._food(line, food).grams)}"))
+        return problems
+
+    async def _estimate(self, db: AsyncSession, dish: str, facts: dict, lines: list[dict], by_id: dict[str, Ingredient]) -> list[dict]:
+        """AI estimates what the page leaves open, because nobody could look it up. A person sees each value and confirms or changes it."""
+        weighed = []
+        for line in lines:
+            food = by_id[line["ingredient_id"]]
+            if line["amount"] and line["unit"] in ML and not food.grams_per_ml:
+                food.grams_per_ml = usual_density(food.name, food.food_group) or 0.6
+                weighed.append(food.id)
+        vague = {n for n, fact in enumerate(facts["ingredients"], 1) if fact["unclear"]}
+        still_open = {}
+        for number, line in enumerate(lines, 1):
+            food = self._food(line, by_id[line["ingredient_id"]])
+            unsaid = line["amount"] is None and bool(vague & set(line["facts"])) and not ON_THE_SIDE.search(line["prep_note"] or "")
+            if food.grams is None or unsaid or not food.has_values:
+                still_open[number] = food.grams is None or unsaid
+        problems = []
+        if still_open:
+            answer = await self._ask(forms.Estimates, "estimate", forms.ESTIMATE, "\n".join([
+                f"Dish: {dish}, {facts['servings'] or 'unknown number of'} portions", "", "Ingredient list:", *self._listed(lines),
+                "", "Lines to estimate:", *(f"{n}. {lines[n - 1]['name']}" for n in still_open)]))
+            for e in answer.lines:
+                if e.line not in still_open:
+                    continue
+                line, no_weight = lines[e.line - 1], still_open.pop(e.line)
+                food = by_id[line["ingredient_id"]]
+                if not self._food(line, food).has_values and right_values(e):
+                    await IngredientService(db).save(food.id, {"name": food.name, "aliases": food.aliases, "confirmed": False, "matched_to": "Estimated by AI",
+                                                               **{k: round(getattr(e, k), 1) for k in ("kcal", "protein_g", "carbs_g", "fat_g")}})
+                if no_weight and 0 <= e.grams <= HEAVIEST:
+                    problems.append(self._weigh(line, food, e, facts))
+                    if e.counted and food.id not in weighed:
+                        weighed.append(food.id)
+                elif no_weight:
+                    still_open[e.line] = True
+        if weighed:
+            await db.flush()
+            await recalculate_recipes(db, using=weighed)
+            await db.commit()
+        # Without an answer the recipe keeps its old question. A missing weight already stops it from being published.
+        return problems + [problem("numbers", f"The page does not say how much this is: '{lines[n - 1]['quotes'][0][:80]}'")
+                           for n, no_weight in still_open.items() if no_weight and vague & set(lines[n - 1]["facts"])]
+
+    def _weigh(self, line: dict, food: Ingredient, e: forms.Estimate, facts: dict) -> dict:
+        """Puts an estimated weight into the line, and says so."""
+        quote = line["quotes"][0][:80]
+        if e.grams < 0.5:
+            line["amount"], line["unit"], line["prep_note"] = None, None, ", ".join(filter(None, [line["prep_note"], "optional"]))
+            return self._estimated(line, f"'{quote}' looks like a note. We made {food.name} optional and count nothing for it")
+        if line["amount"] is None:
+            line["amount"], line["unit"] = as_amount(food, e.grams)
+            return self._estimated(line, f"The page does not say how much {food.name} it needs. "
+                                         f"We estimated {amount_text(line['amount'], line['unit'], self._food(line, food).grams)}") | {"unsaid": True}
+        if e.counted:
+            food.grams_per_piece = neat(e.grams / float(line["amount"]))
+            return self._estimated(line, f"'{quote}': we estimated that one weighs {food.grams_per_piece:g} g")
+        name = facts["ingredients"][line["facts"][0] - 1]["name"] if line["facts"] else food.name
+        line["amount"], line["unit"] = neat(e.grams), "g"
+        line["prep_note"] = ", ".join(filter(None, [line["prep_note"], measure(line["quotes"][0], name)])) or None
+        return self._estimated(line, f"The page says '{quote}'. We estimated {line['amount']:g} g")
+
+    def _only_toppings(self, page: dict, facts: dict, lines: list[dict], by_id: dict[str, Ingredient], problems: list[dict]) -> None:
+        """Avocado without an amount can be a part of the dish or only a topping. If the page's own energy fits better without it, the page
+        does not count it either. Then it is there to serve, and nobody has to confirm an amount."""
+        def kcal() -> int | None:
+            return calculate([self._food(line, by_id[line["ingredient_id"]]) for line in lines], facts["servings"], None, [], []).kcal
+
+        for guess in [p for p in problems if p.get("unsaid")]:
+            line = next(line for line in lines if line["ingredient_id"] == guess["ingredient_id"])
+            counted, before = kcal(), dict(line)
+            line.update(amount=None, unit=None, prep_note=", ".join(filter(None, [line["prep_note"], "to serve"])))
+            without = kcal()
+            if page.get("kcal") and None not in (counted, without) and abs(without - page["kcal"]) + 20 < abs(counted - page["kcal"]):
+                problems.remove(guess)
+            else:
+                line.update(before)
 
     async def _compare_nutrition(self, page: dict, foods: list[Food], lines: list[dict], result: Calculated, servings: int | None) -> list[dict]:
         """Many pages give their own numbers. When ours are far away, one of the two is wrong. In a test with 316 pages it was mostly the page,
@@ -393,10 +542,11 @@ class Pipeline:
                 try:
                     old = empty.get(name)
                     new_id = await IngredientService(db).save(old and old.id, {
-                        "name": old.name if old else name, "aliases": old.aliases if old else [], "confirmed": False, **values, **about})
+                        "name": old.name if old else re.sub(r"\s*\(.*?\)", "", name).strip() or name, "aliases": old.aliases if old else [], "confirmed": False, **values, **about})
                     found[name] = await db.get(Ingredient, new_id)
                 except InvalidInputError:  # Two names that only differ in capital letters.
-                    found[name] = (await db.execute(select(Ingredient).where(Ingredient.name == name.strip().lower()))).scalar_one()
+                    short = re.sub(r"\s*\(.*?\)", "", name).strip() or name
+                    found[name] = (await db.execute(select(Ingredient).where(Ingredient.name == short.lower()))).scalar_one()
         return [found[name] for name in wanted], problems, aliases
 
     @staticmethod
@@ -415,8 +565,7 @@ class Pipeline:
             prep = f"{prep}, optional" if prep else "optional"
         elif amount is None and aside and not ON_THE_SIDE.search(prep or ""):
             prep = f"{prep}, {aside[1].lower()}" if prep else aside[1].lower()
-        solid = not (ingredient.food_group in ("liquid", "condiment") or re.search(r"oil|milk|buttermilk|\bcream$", ingredient.name))
-        if unit == "ml" and solid and ingredient.grams_per_ml:  # A cup of rice is easier to weigh.
+        if unit == "ml" and not poured(ingredient) and ingredient.grams_per_ml:  # A cup of rice is easier to weigh.
             amount, unit = round(amount * float(ingredient.grams_per_ml) / 5) * 5 or 5, "g"
         return {"ingredient_id": str(ingredient.id), "name": ingredient.name, "amount": amount, "unit": unit, "prep_note": prep, "quotes": [quote],
                 "facts": facts}
@@ -611,6 +760,29 @@ class Pipeline:
         names = [line["name"] for line in item.results["match"]["lines"] if "optional" not in (line["prep_note"] or "")]
         return await self.photo_finder.thumbnail(final_draft(item.results)["dish"], names, self._ask)
 
+    # 10. Find videos
+    async def videos(self, item: ImportItem) -> dict:
+        """The pages of this dish often show their own video. Only when none does, YouTube is searched."""
+        base = item.results["base"]
+        shown = {page["url"]: page.get("videos", []) for page in item.results["read"]["pages"]}
+        links = [f"https://youtu.be/{video}" for page in (base["page"], *base["others"]) for video in shown.get(page["url"], [])]
+        found, where = await self.video_finder.fitting(item.name, list(dict.fromkeys(links))), "from the recipe pages"
+        if not found:
+            found, where = await self.video_finder.fitting(item.name, await self._search_videos(item.name)), "found on YouTube"
+        return {"text": f"{plural(len(found), 'video')} {where}" if found else "No fitting video", "found": found}
+
+    async def _search_videos(self, dish: str) -> list[str]:
+        try:
+            if self.youtube_key:
+                return await self.video_finder.search(dish, self.youtube_key)
+        except InvalidInputError:  # The key is wrong, or used up for today.
+            pass
+        try:
+            answer = await self._ask(forms.FoundVideos, "videos", forms.VIDEOS, f"Find up to 5 YouTube videos for this dish: {dish}", web_search=True)
+        except (AIBadAnswer, AIUnavailable):  # A recipe is complete without a video.
+            return []
+        return [video.url for video in answer.videos]
+
     async def save_recipe(self, item: ImportItem, by: str) -> None:
         """Makes the draft, or replaces only the steps when a person asked for a change."""
         results = item.results
@@ -619,6 +791,7 @@ class Pipeline:
         draft, page = final_draft(results), results["base"]["page"]
         steps = [{**{k: c[k] for k in ("title", "instruction", "done_when", "duration_seconds", "technique_id")},
                   "ingredients": [{"ingredient_id": i} for i in c["ingredients"]]} for c in cards]
+        videos = results.get("videos", {}).get("found", [])
         async with self.sessions() as db, self.admin_sessions() as admin_db:
             service = RecipeService(db, admin_db)
             if item.recipe_id:
@@ -626,7 +799,7 @@ class Pipeline:
                 listed = {line["ingredient_id"] for line in data["ingredients"]}
                 for step in steps:
                     step["ingredients"] = [i for i in step["ingredients"] if i["ingredient_id"] in listed]
-                await service.save(item.recipe_id, RecipeInput.model_validate({**data, "steps": steps}), by=by, why="Changed by AI")
+                await service.save(item.recipe_id, RecipeInput.model_validate({**data, "steps": steps, "videos": data["videos"] or videos}), by=by, why="Changed by AI")
                 return
             source = page_text(page).lower()
             heated = HEAT.search(" ".join(s["quote"] for s in facts["steps"])) or any(s["temperatures"] for s in facts["steps"])
@@ -639,7 +812,7 @@ class Pipeline:
                 "duration_minutes": facts["minutes"], "servings": facts["servings"], "skills": draft["skills"][:3],
                 "methods": [m for m in draft["methods"] if fits[m]], "occasions": draft["occasions"], "source_url": page["url"],
                 "ingredients": [{**{k: line[k] for k in ("ingredient_id", "amount", "unit", "prep_note")}} for line in lines],
-                "steps": steps, **(results["photos"]["chosen"] or {}),
+                "steps": steps, "videos": videos, **(results["photos"]["chosen"] or {}),
             })
             # The dish keeps its own id, so a crash right here cannot leave a second copy behind.
             if await db.get(Recipe, item.id) is None:

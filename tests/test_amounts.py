@@ -45,6 +45,8 @@ def test_other_numbers():
     assert read_other("a 9 by 13 baking dish") == "a 23 x 33 cm baking dish" and read_other("9x13-inch pan") == "23 x 33 cm pan"
     assert read_other("9x13-inch (23x33 cm) pan") == "23 x 33 cm (23x33 cm) pan" and read_other("2 x 4 pieces") == "2 x 4 pieces"
     assert in_centimetres("1/2-inch thick") == "1.5 cm thick"
+    assert read_other("8.5 x 4.5 inch") == "22 x 11 cm" and read_other("22.5 x 11 cm") == "22.5 x 11 cm"
+    assert read_time("another minute") == (60, "1 minute") and read_time("a few minutes") is None
     assert numbers("Add 1½ cups, then two eggs and one onion") == {1.5, 2}
 
 

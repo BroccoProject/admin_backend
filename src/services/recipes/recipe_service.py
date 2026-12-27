@@ -9,7 +9,7 @@ from domain.recipes.models import RecipeInput
 from domain.recipes.rules import Calculated, publish_checks
 from domain.recipes.skills import skills_of
 from domain.taxonomy import OPTIONS
-from infrastructure.database.models import Category, Ingredient, Recipe, RecipeVersion, RoadmapNode, StepPhoto
+from infrastructure.database.models import Category, ImportItem, Ingredient, Recipe, RecipeVersion, RoadmapNode, StepPhoto
 from infrastructure.database.repositories.recipe_repository import LINES, RecipeRepository
 from services.recipes.recalculate import foods_of, recalculate
 
@@ -83,7 +83,16 @@ class RecipeService:
         # First the recipe: an extra version without a change would be confusing, a missing one is not.
         await self.db.commit()
         self.admin_db.add(RecipeVersion(recipe_id=recipe.id, data=as_input(recipe).model_dump(mode="json"), created_by=by, why=why))
+        await self._answer_estimates(recipe)
         await self.admin_db.commit()
+
+    async def _answer_estimates(self, recipe: Recipe) -> None:
+        """Who changes an estimated amount in the editor has seen it, so Review does not ask about it any more."""
+        now = {str(line.ingredient_id): (float(line.amount or 0), line.unit) for line in recipe.ingredients}
+        for item in (await self.admin_db.execute(select(ImportItem).where(ImportItem.recipe_id == recipe.id, ImportItem.status == "review"))).scalars():
+            changed = {p["key"] for p in item.problems if p["check"] == "estimate" and now.get(p["ingredient_id"]) != (float(p["amount"] or 0), p["unit"])}
+            if changed:
+                item.problems = [{**p, "solved": p["solved"] or p["key"] in changed} for p in item.problems]
 
     @staticmethod
     def _calculate(recipe: Recipe) -> Calculated:

@@ -37,7 +37,8 @@ CHECKS = {
     "safety": ("Meat and fish reach a safe temperature", "Code"),
     "match": ("Every ingredient name is known", "Code"),
     "nutrition": ("Nutrition fits the page's own numbers", "Code and AI"),
-    "unlisted": ("The steps use nothing that is not listed", "Code"),
+    "unlisted": ("The steps use nothing that is not listed", "Code and AI"),
+    "estimate": ("You confirmed what AI estimated", "AI, then you"),
     "cards": ("Every time, temperature and ingredient is on a card", "Code"),
     "copy": ("The text is not too close to the page", "Code"),
     "compare": ("Cards and page say the same", "AI"),
@@ -87,7 +88,7 @@ def fact_problems(facts: Facts, text: str, page: dict) -> list[dict]:
     for number, fact in enumerate(facts.steps, 1):
         values = [*fact.times, *fact.temperatures, *fact.other_numbers]
         found += [problem("numbers", f"Step {number}: '{v}' is not in the page's sentence") for v in values if not numbers(v) <= numbers(fact.quote)]
-        found += [problem("numbers", f"Step {number}: '{v}' is not a time") for v in fact.times if not read_time(v)]
+        found += [problem("numbers", f"Step {number}: '{v}' is not a time") for v in fact.times if numbers(v) and not read_time(v)]  # "A few minutes" is fine.
         found += [problem("numbers", f"Step {number}: '{v}' is not a temperature") for v in fact.temperatures if not read_temperature(v)]
         known = {n for v in values for n in numbers(v)}
         if missing := _time_numbers(fact.quote) - known:
@@ -194,6 +195,6 @@ def fill_in(text: str, slots: dict[str, dict]) -> str:
     """Replace the placeholders. This is the only way a number gets into a card."""
     text = PLACEHOLDER.sub(lambda m: slots[m[1]]["label"] if m[1] in slots else "", text)
     text = re.sub(r"\b(?:0|([1-9]\d*))?\.(25|5|75)(?=[\s-](?:tea|table|cup|pinch))", lambda m: (m[1] or "") + QUARTERS[m[2]], text)
-    text = re.sub(r"\b(\w{4,}) of ((?:[^.,;]|\.(?=\d)){1,20}) \1\b", r"\1 of \2", text)  # "cubes of 2 cm cubes"
+    text = re.sub(r"\b(\w{4,}) of (?=[^,;]{0,12}\d)((?:[^.,;]|\.(?=\d)){1,20}) \1\b", r"\1 of \2", text)  # "cubes of 2 cm cubes"
     text = re.sub(r"\b(minutes?|seconds?|hours?|°C)(?:\s+(?:minutes?|seconds?|hours?|°C|degrees))+\b", r"\1", text)
     return re.sub(r"\s+([.,;:])", r"\1", re.sub(r"\s+", " ", text)).strip()
