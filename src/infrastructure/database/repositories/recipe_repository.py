@@ -37,9 +37,11 @@ class RecipeRepository:
             .offset((page - 1) * page_size).limit(page_size))
         return [tuple(row) for row in rows], total
 
-    async def get_many(self, ids: list[UUID]) -> list[Recipe]:
+    async def get_many(self, ids: list[UUID], lock: bool = False) -> list[Recipe]:
+        """With a lock nobody else can change these recipes until this transaction ends. Everybody locks in the same order, so nobody waits in a circle."""
+        query = select(Recipe).where(Recipe.id.in_(ids)).order_by(Recipe.id)
         return list((await self.db.execute(
-            select(Recipe).where(Recipe.id.in_(ids)).options(
+            (query.with_for_update(key_share=True) if lock else query).options(
                 selectinload(Recipe.ingredients).selectinload(RecipeIngredient.ingredient),
                 selectinload(Recipe.steps).selectinload(RecipeStep.ingredients).selectinload(StepIngredient.ingredient),
                 selectinload(Recipe.steps).selectinload(RecipeStep.technique),
@@ -47,8 +49,8 @@ class RecipeRepository:
                 selectinload(Recipe.videos),
             ).execution_options(populate_existing=True))).scalars())
 
-    async def get(self, recipe_id: UUID) -> Recipe:
-        if not (found := await self.get_many([recipe_id])):
+    async def get(self, recipe_id: UUID, lock: bool = False) -> Recipe:
+        if not (found := await self.get_many([recipe_id], lock)):
             raise InvalidInputError("This recipe does not exist any more.")
         return found[0]
 

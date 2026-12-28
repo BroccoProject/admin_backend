@@ -2,9 +2,10 @@
 import re
 from dataclasses import dataclass, field
 
+from domain.recipes.allergens import names_of, unlisted
 from domain.recipes.card_amounts import Food as Measured, convert
-from domain.recipes.matching import tokens
-from domain.recipes.safety import missing_cue
+from domain.recipes.matching import Names, tokens
+from domain.recipes.safety import missing_cue, rule_for
 from domain.recipes.units import to_grams
 from domain.taxonomy import ALLERGENS, METHODS, OCCASIONS, OPTIONS
 
@@ -154,12 +155,23 @@ def unsafe(steps: list, foods: list[Food], own: bool) -> list[str]:
     """Meat and fish for which no step says how to see that they are done. For imports code writes it, but people can delete it."""
     cards = [{"title": s.title or "", "instruction": s.instruction or "", "done_when": s.done_when or "", "duration_seconds": s.duration_seconds,
               "names": {row.ingredient.name for row in s.ingredients}} for s in steps]
-    found = [(f, missing_cue(f.name, f.food_group, f.prep_note or "", family(f.name, f.food_group), cards, own)) for f in foods]
+    raw = [f for f in foods if rule_for(f.name, f.food_group, f.prep_note or "")]
+    found = [(f, missing_cue(f.name, f.food_group, f.prep_note or "", family(f.name, f.food_group), cards, own, [o.name for o in raw if o is not f])) for f in raw]
     return [f"No step says when the {f.name} is safe to eat. Add to 'Done when': {sentence}" for f, sentence in found if sentence]
 
 
-def publish_checks(recipe, foods: list[Food], problems: list[str], used: set[str]) -> list[dict]:
-    """What has to be right before people see the recipe. "used" holds the names of ingredients that a step mentions."""
+def undeclared(recipe, steps: list, foods: list[Food], library: Names) -> list[str]:
+    """Steps that name a food with an allergen that the ingredient list does not have. The app warns about the list only."""
+    listed = [name for line in recipe.ingredients for name in (line.ingredient.name, *(line.ingredient.aliases or []))] + [f.name for f in foods]
+    known, found = {a for f in foods for a in f.allergens}, []
+    for number, step in enumerate(steps, 1):
+        for food in unlisted(f"{step.title or ''}. {step.instruction or ''} {step.done_when or ''}", listed, known, library, recipe.title or ""):
+            found.append(f"Step {number} names {food.words}, but the ingredient list does not, so nobody is warned about {names_of(food.allergens)}")
+    return found
+
+
+def publish_checks(recipe, foods: list[Food], problems: list[str], used: set[str], library: Names) -> list[dict]:
+    """What has to be right before people see the recipe. "used" holds the names of ingredients that a step mentions, "library" the names of all our ingredients."""
     unconfirmed = [f"{f.name} ({float(f.kcal):.0f} kcal and {float(f.protein_g):.0f} g protein in 100 g, {contains(f)})" if f.has_values else f.name
                    for f in foods if not f.confirmed]
     unused = [f.name for f in foods if f.name not in used]
@@ -177,6 +189,8 @@ def publish_checks(recipe, foods: list[Food], problems: list[str], used: set[str
          f"Step {', '.join(empty_steps)} is not finished" if empty_steps else "" if len(steps) > 1 else "There are too few steps"),
         ("time", "The total time is long enough for every timer", too_long(steps, recipe.duration_minutes)),
         ("safe", "The steps say when meat and fish are safe to eat", "; ".join(unsafe(steps, foods, recipe.origin == "own"))),
+        ("allergens", "Every allergen in the steps is on the ingredient list",
+         f"{'; '.join(named)}. Add it to the list, for example as 'optional', or take it out of the step" if (named := undeclared(recipe, steps, foods, library)) else ""),
         ("nutrition", "Nutrition can be calculated", "; ".join(problems)),
         ("energy", f"A portion has at most {MOST_KCAL} kcal",
          f"A portion has {recipe.kcal} kcal. Check the amounts and the number of portions" if (recipe.kcal or 0) > MOST_KCAL else ""),

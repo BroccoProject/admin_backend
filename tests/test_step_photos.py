@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 
 from domain.exceptions import InvalidInputError
-from helpers import changed, recipe
+from helpers import changed, recipe, save
 from infrastructure import storage
 from infrastructure.ai.base import AIBadAnswer, AIUnavailable
 from infrastructure.ai.comfyui import ComfyUI, fill_in, read_workflow
@@ -133,7 +133,7 @@ async def test_changed_steps_get_a_new_description_and_others_keep_theirs(api, a
     await api.put(f"{address}/{first}", json={"description": "My own words."})
     data = changed(detail)
     data["steps"][1]["instruction"] = "Grill the chicken."
-    await api.put(f"/recipes/{detail['id']}", json=data)
+    await save(api, detail['id'], data)
     assert [s["outdated"] for s in (await api.get(address)).json()["steps"]] == [False, True]
     steps = (await api.post(f"{address}/describe")).json()["steps"]
     assert steps[0]["description"] == "My own words." and not steps[1]["outdated"] and "1. My own words." in ai.prompts[1]

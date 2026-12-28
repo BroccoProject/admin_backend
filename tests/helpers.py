@@ -10,6 +10,12 @@ async def ingredient(api, name: str, **values) -> str:
     return response.json()["id"]
 
 
+async def save(api, recipe_id: str, data: dict):
+    """Saves like somebody who opened the recipe a moment ago."""
+    revision = (await api.get(f"/recipes/{recipe_id}")).json()["revision"]
+    return await api.put(f"/recipes/{recipe_id}", json={"revision": revision, "data": data})
+
+
 async def recipe(api, title: str = "Chicken pasta", **changes) -> dict:
     """Saves a recipe that passes all checks, and returns what the editor gets."""
     have = {i["name"]: i["id"] for i in (await api.get("/ingredients")).json()}
@@ -25,7 +31,7 @@ async def recipe(api, title: str = "Chicken pasta", **changes) -> dict:
         **changes,
     }
     created = await api.post("/recipes", json={"title": title})
-    saved = await api.put(f"/recipes/{created.json()['id']}", json=data)
+    saved = await save(api, created.json()["id"], data)
     assert saved.status_code == 200, saved.text
     return saved.json()
 

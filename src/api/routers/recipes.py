@@ -21,6 +21,11 @@ class NewRecipe(BaseModel):
     title: str = Field(min_length=1, max_length=120)
 
 
+class EditedRecipe(BaseModel):
+    revision: str  # Of the recipe that the person opened. The answer to every request about a recipe has it.
+    data: RecipeInput
+
+
 class Link(BaseModel):
     url: str
 
@@ -61,9 +66,9 @@ async def get_recipe(recipe_id: UUID, service: RecipeService = Depends(get_recip
 
 
 @router.put("/recipes/{recipe_id}")
-async def save_recipe(recipe_id: UUID, data: RecipeInput, user: AdminUser = CanWriteRecipes,
+async def save_recipe(recipe_id: UUID, edited: EditedRecipe, user: AdminUser = CanWriteRecipes,
                       service: RecipeService = Depends(get_recipe_service)):
-    return await service.save(recipe_id, data, by=user.email)
+    return await service.save(recipe_id, edited.data, edited.revision, by=user.email)
 
 
 @router.post("/recipes/{recipe_id}/publish", dependencies=[CanWriteRecipes])

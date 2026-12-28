@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from domain.exceptions import InvalidInputError
+from domain.recipes.allergens import unlisted
 from domain.recipes.rules import Food, calculate, publish_checks
 from domain.recipes.skills import skills_of
 from domain.recipes.units import to_grams, to_stored
@@ -141,7 +142,7 @@ def test_every_recipe_gets_a_skill(chosen, title, meal, methods, steps, expected
     assert skills_of(chosen, title, meal, methods, steps) == expected
 
 
-def failing(*steps, foods=(CHICKEN,), kcal=500, minutes=30, origin="own") -> dict[str, str]:
+def failing(*steps, library=Names(), foods=(CHICKEN,), kcal=500, minutes=30, origin="own") -> dict[str, str]:
     """The problems of a recipe that is fine apart from these steps. A step is its text, and maybe its cue and its timer in minutes."""
     lines = [Food(**{"amount": 300, "unit": "g", **food}) for food in foods]
     rows = [SimpleNamespace(ingredient=SimpleNamespace(name=food.name)) for food in lines]
@@ -149,7 +150,7 @@ def failing(*steps, foods=(CHICKEN,), kcal=500, minutes=30, origin="own") -> dic
             for n, (text, done, timer) in enumerate([(*step, None, None)[:3] if isinstance(step, tuple) else (step, None, None) for step in steps], 1)]
     recipe = SimpleNamespace(title="A dish", description="Good.", duration_minutes=minutes, servings=2, difficulty_level="Beginner", meal_type="main", cuisine="no_cuisine", dish_type="with_sides", skills=[], kcal=kcal,
                              steps=made[::-1], ingredients=[], image_url="/media/a.jpg", image_source_url=None, source_url=None, origin=origin)
-    return {c["key"]: c["problem"] for c in publish_checks(recipe, lines, [], {food.name for food in lines}) if not c["ok"]}
+    return {c["key"]: c["problem"] for c in publish_checks(recipe, lines, [], {food.name for food in lines}, library) if not c["ok"]}
 
 
 SALMON, BEEF = ({**CHICKEN, "name": name, "food_group": group} for name, group in (("salmon", "fish"), ("ground beef", "meat")))
@@ -183,3 +184,54 @@ def test_the_steps_say_when_meat_is_safe(food, step, origin, safe):
     ({"food_group": "liquid", "contains_meat": True}, False), ({"food_group": "dairy", "allergens": ["milk"]}, True)])
 def test_meat_counts_without_its_mark(food, free):
     assert ("meat_free" in calculate([Food(**{**RICE, "contains_meat": False, **food, "amount": 100, "unit": "g"})], 2, 30, [], []).options) == free
+
+
+FRY = "Fry the chicken for 10 minutes."
+
+
+@pytest.mark.parametrize("steps, others, safe", [
+    # A cue only counts for the food it is about.
+    ([FRY, "Heat the soup until piping hot."], (), False), ([FRY, "Warm the milk to 80 °C."], (), False),
+    (["Warm the milk to 80 °C. Fry the chicken."], (), False), ([FRY, "Boil the potatoes until they are cooked through."], (), False),
+    ([FRY, "Fry the ground beef until it is no longer pink."], (BEEF,), False),
+    # Nothing else is raw, so this can only be the chicken. Resting it and looking then is fine too.
+    ([FRY, "Add the sauce. Simmer until the juices run clear."], (), True), ([FRY, "Rest it. The chicken has to be 74 °C inside."], (), True),
+    ([FRY, ("Rest the chicken.", "74 °C inside.")], (), True), (["Fry the chicken until it is piping hot."], (), True),
+])
+def test_a_cue_counts_only_for_its_own_food(steps, others, safe):
+    problem = failing(*steps, "Serve it.", foods=[{**food, "confirmed": True} for food in (CHICKEN, *others)]).get("safe", "")
+    assert ("chicken breast" not in problem) == safe, problem
+
+
+LIBRARY = Names.build((food, food.name, aliases) for food, aliases in [
+    (Food("milk", allergens=["milk"]), []), (Food("peanuts", allergens=["peanuts"]), []), (Food("plain flour", allergens=["gluten"]), ["flour"]),
+    (Food("pasta", allergens=["gluten"]), ["noodles"]), (Food("naan", allergens=["gluten", "milk"]), ["naan bread"]), (Food("coconut milk"), []),
+    (Food("flour tortilla", allergens=["gluten"]), ["wrap", "tortilla wraps"]), (Food("bread", allergens=["gluten"]), []), (Food("walnuts", allergens=["nuts"]), [])])
+
+
+@pytest.mark.parametrize("text, listed, dish, found", [
+    ("Add cashews or peanuts if you like.", ["cashews"], "", {"peanuts": ("peanuts",)}),
+    ("Serve with fresh naan bread.", ["chicken"], "", {"naan bread": ("gluten", "milk")}),
+    ("Serve with tahini sauce.", ["chickpeas"], "", {"tahini": ("sesame",)}),  # Not one of our ingredients yet.
+    # The words are short for something on the list. But peanut oil on the list does not explain peanuts.
+    ("Stir in the milk.", ["coconut milk"], "", {}), ("Drain the noodles.", ["rice noodles"], "", {}), ("Whisk in the flour.", ["arrowroot", "arrowroot flour"], "", {}),
+    ("Scatter the peanuts.", ["peanut oil"], "", {"peanuts": ("peanuts",)}),
+    # Other foods with the same word, also when they are not on the list.
+    ("Pour in coconut milk and rice flour.", [], "", {}), ("Mix the coconut milk and milk.", [], "", {"milk": ("milk",)}),
+    # Nobody eats these.
+    ("Cover it with plastic wrap.", [], "", {}), ("Wrap it in foil.", [], "", {}), ("Roll balls the size of a walnut.", [], "", {}), ("Rub it until it looks like breadcrumbs.", [], "", {}),
+    ("Roll walnut-sized balls.", [], "", {}), ("Cream the sugar.", [], "", {}), ("Use dairy-free butter.", [], "", {}),
+    # Bread is what was made here. Nuts are never made.
+    ("Take the bread out of the tin.", ["bananas"], "Banana bread", {}), ("Eat the bread.", ["tomato"], "Tomato soup with bread", {"bread": ("gluten",)}),
+    ("Toss the walnuts.", ["sugar"], "Candied walnuts", {"walnuts": ("nuts",)}),
+])
+def test_allergens_that_only_the_steps_name(text, listed, dish, found):
+    assert {f.words: f.allergens for f in unlisted(text, listed, set(), LIBRARY, dish)} == found
+
+
+def test_an_allergen_only_in_a_step_stops_publishing():
+    done = ("Fry the chicken.", "74 °C inside.")
+    assert failing(done, "Top it with peanuts.", library=LIBRARY) == {
+        "allergens": "Step 2 names peanuts, but the ingredient list does not, so nobody is warned about peanuts. Add it to the list, for example as 'optional', or take it out of the step"}
+    peanuts = {**CHICKEN, "name": "peanuts", "food_group": "nut_seed", "allergens": ["peanuts"], "amount": None, "unit": None, "prep_note": "optional"}
+    assert failing(done, "Top it with peanuts.", foods=(CHICKEN, peanuts), library=LIBRARY) == {}

@@ -9,7 +9,7 @@ from PIL import Image
 
 from domain.recipes.matching import Names
 from domain.recipes.models import RecipeInput
-from helpers import ingredient
+from helpers import ingredient, save
 from infrastructure.ai.base import AIBadAnswer, AILimitReached
 from infrastructure.ai.service import TextAI
 from infrastructure.database.connection_admin import AsyncAdminSessionLocal
@@ -381,7 +381,7 @@ async def test_changing_an_estimate_answers_it(kitchen):
     item = (await run(kitchen, FakeAI(servings=facts_with("feta", "feta"), **estimate(98)), transport=pages_with([*INGREDIENTS[:4], "feta"])))["items"][0]
     data = (await kitchen.get(f"/imports/review/{item['id']}")).json()["recipe"]
     for change, solved in (({"description": "Other words."}, False), ({"ingredients": [{**i, "amount": 60} if i["unit"] == "g" and i["amount"] == 100 else i for i in data["data"]["ingredients"]]}, True)):
-        saved = await kitchen.put(f"/recipes/{data['id']}", json={**data["data"], **change})
+        saved = await save(kitchen, data['id'], {**data["data"], **change})
         assert saved.status_code == 200, saved.text
         assert (await kitchen.get(f"/imports/review/{item['id']}")).json()["problems"][0]["solved"] is solved
 
@@ -502,7 +502,7 @@ async def test_a_change_by_ai_gets_the_facts_and_keeps_other_edits(kitchen):
     item = (await run(kitchen, FakeAI()))["items"][0]
     detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
     edited = {**detail["recipe"]["data"], "description": "My own words."}
-    await kitchen.put(f"/recipes/{detail['recipe']['id']}", json=edited)
+    await save(kitchen, detail['recipe']['id'], edited)
     assert (await kitchen.post(f"/imports/review/{item['id']}/change", json={"wish": "Shorter titles"})).status_code == 204
     new = cards()
     new["cards"][0]["title"] = "Brown it"
@@ -900,12 +900,12 @@ async def test_every_card_gets_its_own_amount(kitchen):
     assert [[(i["name"], i["amount"], i["unit"]) for i in c["ingredients"]] for c in detail["cards"]] == [
         [("chicken breast", 300, "g"), ("olive oil", 2, "tbsp")], [("white rice", 190, "g"), ("olive oil", 1, "tbsp")], [("salt", None, None)]]
 
-    data, url = detail["recipe"]["data"], f"/recipes/{detail['recipe']['id']}"
+    data = detail["recipe"]["data"]
     oil = next(i for i in data["ingredients"] if i["unit"] == "tbsp")
 
-    async def save(change) -> tuple[list, dict]:
+    async def edited(change) -> tuple[list, dict]:
         change(data)
-        saved = (await kitchen.put(url, json=data)).json()
+        saved = (await save(kitchen, detail["recipe"]["id"], data)).json()
         data.update(saved["data"])
         return [i["amount"] for s in data["steps"] for i in s["ingredients"] if i["ingredient_id"] == oil["ingredient_id"]], {c["key"]: c for c in saved["checks"]}["amounts"]
 
@@ -914,9 +914,9 @@ async def test_every_card_gets_its_own_amount(kitchen):
 
     def oil_on_card(d):
         next(i for i in d["steps"][0]["ingredients"] if i["ingredient_id"] == oil["ingredient_id"]).update(amount=6)
-    amounts, check = await save(oil_on_list(6))
+    amounts, check = await edited(oil_on_list(6))
     assert amounts == [4, 2] and check["ok"], "The cards follow the list"
-    amounts, check = await save(oil_on_card)
+    amounts, check = await edited(oil_on_card)
     assert amounts == [6, 2] and check["problem"] == "The steps use 8 tbsp olive oil, but the list has 6 tbsp"
 
 
@@ -926,7 +926,7 @@ async def test_the_question_about_a_card_goes_away_when_a_person_edits_it(kitche
     detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
     data = detail["recipe"]["data"]
     data["steps"][1]["instruction"] = "Rice first."
-    await kitchen.put(f"/recipes/{detail['recipe']['id']}", json=data)
+    await save(kitchen, detail['recipe']['id'], data)
     assert [p["solved"] for p in (await kitchen.get(f"/imports/review/{item['id']}")).json()["problems"]] == [False, True]
 
 
@@ -951,7 +951,7 @@ async def test_missing_portions_and_time_are_estimated(kitchen):
     detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
     data = detail["recipe"]["data"]
     assert [p["text"] for p in detail["problems"]] == ["The page does not say how many portions it makes. We estimated 4"] and data["servings"] == 4
-    await kitchen.put(f"/recipes/{detail['recipe']['id']}", json={**data, "servings": 3})
+    await save(kitchen, detail['recipe']['id'], {**data, "servings": 3})
     assert (await kitchen.get("/imports/review")).json()[0]["state"] == "ready", "Changing the number answers the question"
 
 
@@ -1206,5 +1206,57 @@ async def test_a_portion_that_nobody_would_eat(kitchen):
     detail = (await kitchen.get(f"/imports/review/{item['id']}")).json()
     data, amounts = detail["recipe"]["data"], [i["amount"] for i in detail["recipe"]["data"]["ingredients"]]
     assert amounts[1] == 190 and [p["text"] for p in detail["problems"]] == ["A portion has 1202 kcal, which is unusual. Check the amounts and the 2 portions"]
-    await kitchen.put(f"/recipes/{detail['recipe']['id']}", json={**data, "servings": 4})
+    await save(kitchen, detail['recipe']['id'], {**data, "servings": 4})
     assert (await kitchen.get("/imports/review")).json()[0]["state"] == "ready", "With 4 portions it is a normal meal"
+
+
+def season(text: str) -> dict:
+    """The cards, with another text on the last one."""
+    made = cards()
+    return made | {"cards": [*made["cards"][:2], {**made["cards"][2], "text": text}]}
+
+
+async def with_peanuts(kitchen, *dishes: dict) -> tuple[FakeAI, dict]:
+    await ingredient(kitchen, "peanuts", food_group="nut_seed", allergens=["peanuts"], kcal=600, protein_g=25)
+    ai = FakeAI(dish=list(dishes))
+    item = (await run(kitchen, ai))["items"][0]
+    return ai, (await kitchen.get(f"/imports/review/{item['id']}")).json()
+
+
+async def test_an_extra_that_only_a_card_names_is_on_the_list_with_its_allergen(kitchen):
+    _, detail = await with_peanuts(kitchen, season("Add salt. Top it with peanuts if you like."), season("Add salt. Serve with peanuts."))
+    data, peanuts = detail["recipe"]["data"], next(i for i in detail["ingredients"] if i["name"] == "peanuts")
+    line = next(line for line in data["ingredients"] if line["ingredient_id"] == peanuts["id"])
+    assert (line["amount"], line["prep_note"], detail["recipe"]["calculated"]["allergens"]) == (None, "optional", ["peanuts"])
+    assert [i["name"] for i in detail["cards"][2]["ingredients"]] == ["salt", "peanuts"] and all(c["ok"] for c in detail["recipe"]["checks"]), detail["recipe"]["checks"]
+
+
+async def test_a_wish_can_bring_an_extra_too(kitchen):
+    _, detail = await with_peanuts(kitchen, cards(), season("Add salt. Top it with peanuts if you like."))
+    assert detail["recipe"]["calculated"]["allergens"] == []
+    data = detail["recipe"]["data"]
+    await save(kitchen, detail["recipe"]["id"], {**data, "ingredients": [*data["ingredients"][:-1], {**data["ingredients"][-1], "prep_note": "my own note"}]})
+    await kitchen.post(f"/imports/review/{detail['id']}/change", json={"wish": "Add an idea for a topping."})
+    await work(FakeAI(dish=season("Add salt. Top it with peanuts if you like.")))
+    after = (await kitchen.get(f"/imports/review/{detail['id']}")).json()["recipe"]
+    assert after["calculated"]["allergens"] == ["peanuts"]
+    assert [i["prep_note"] for i in after["data"]["ingredients"]][-2:] == ["my own note", "optional"], "What a person wrote stays"
+
+
+async def test_ai_takes_out_a_food_that_nobody_is_warned_about(kitchen):
+    ai, detail = await with_peanuts(kitchen, season("Add salt and peanuts."), cards())
+    assert "Card 3 names peanuts, which is not on the ingredient list (peanuts). Leave it out" in "".join(ai.prompts)
+    assert "peanuts" not in str(detail["recipe"]["data"]) and all(c["ok"] for c in detail["recipe"]["checks"])
+
+
+async def test_without_a_correction_the_dish_cannot_be_published(kitchen):
+    bad = season("Add salt and peanuts.")
+    _, detail = await with_peanuts(kitchen, *[bad] * 6)
+    failed = [c for c in detail["recipe"]["checks"] if not c["ok"]]
+    assert [c["key"] for c in failed] == ["allergens"] and detail["problems"] == [], "It is said once"
+    assert "Step 3 names peanuts" in (await kitchen.post("/imports/review/publish", json={"ids": [detail["id"]]})).json()["detail"]
+    await kitchen.post(f"/imports/review/{detail['id']}/fix")
+    ai = FakeAI()
+    await work(ai)
+    assert any("Step 3 names peanuts" in p for p in ai.prompts)
+    assert all(c["ok"] for c in (await kitchen.get(f"/imports/review/{detail['id']}")).json()["recipe"]["checks"])

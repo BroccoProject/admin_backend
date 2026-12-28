@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from infrastructure.database.models.admin_auth.admin_profile import AdminProfile
@@ -27,7 +28,8 @@ class SQLAdminRepository:
             email=profile.email,
             role=UserRole(profile.role),
             auth_provider=profile.auth_provider,
-            provider_id=profile.provider_id
+            provider_id=profile.provider_id,
+            email_confirmed=profile.email_confirmed
         )
 
     async def get_by_provider(self, provider: str, provider_id: str) -> AdminUser | None:
@@ -47,7 +49,8 @@ class SQLAdminRepository:
             email=profile.email,
             role=UserRole(profile.role),
             auth_provider=profile.auth_provider,
-            provider_id=profile.provider_id
+            provider_id=profile.provider_id,
+            email_confirmed=profile.email_confirmed
         )
 
     async def get_by_email(self, email: str) -> AdminUser | None:
@@ -64,7 +67,8 @@ class SQLAdminRepository:
             email=profile.email,
             role=UserRole(profile.role),
             auth_provider=profile.auth_provider,
-            provider_id=profile.provider_id
+            provider_id=profile.provider_id,
+            email_confirmed=profile.email_confirmed
         )
 
     async def create_profile(
@@ -95,29 +99,23 @@ class SQLAdminRepository:
             provider_id=new_profile.provider_id
         )
 
-    async def create_access_request(self, email: str, message: str | None, user_id: UUID | None = None):
-        result = await self.db.execute(
-            select(AccessRequest).where(
-                AccessRequest.email == email,
-                AccessRequest.status == "pending"
-            )
-        )
-        if result.scalar_one_or_none():
-            raise HTTPException(status_code=409, detail="A pending request for this email already exists.")
-            
-        req = AccessRequest(email=email, message=message, profile_id=user_id)
+    async def get_profile(self, profile_id: UUID, lock: bool = False) -> AdminProfile | None:
+        return await self.db.get(AdminProfile, profile_id, populate_existing=lock, with_for_update=lock or None)
+
+    async def create_access_request(self, profile: AdminProfile, message: str | None) -> AccessRequest:
+        req = AccessRequest(email=profile.email, message=message, profile_id=profile.id)
         self.db.add(req)
-        await self.db.commit()
+        try:
+            await self.db.commit()
+        except IntegrityError:  # An account has one open request, also when somebody clicks twice.
+            await self.db.rollback()
+            raise HTTPException(status_code=409, detail="You already asked for access. An administrator has to approve it.") from None
         await self.db.refresh(req)
         return req
 
-    async def get_access_request_by_token(self, token: UUID):
-        result = await self.db.execute(select(AccessRequest).where(AccessRequest.token == token))
-        return result.scalar_one_or_none()
-
-    async def get_access_request_by_email(self, email: str):
+    async def get_latest_access_request(self, profile_id: UUID) -> AccessRequest | None:
         result = await self.db.execute(
-            select(AccessRequest).where(AccessRequest.email == email).order_by(AccessRequest.created_at.desc()).limit(1)
+            select(AccessRequest).where(AccessRequest.profile_id == profile_id).order_by(AccessRequest.created_at.desc()).limit(1)
         )
         return result.scalar_one_or_none()
 
@@ -128,51 +126,21 @@ class SQLAdminRepository:
         result = await self.db.execute(query)
         return list(result.scalars().all())
 
-    async def get_access_request_by_id(self, request_id: UUID):
-        result = await self.db.execute(select(AccessRequest).where(AccessRequest.id == request_id))
-        return result.scalar_one_or_none()
+    async def get_access_request_by_id(self, request_id: UUID, lock: bool = False) -> AccessRequest | None:
+        return await self.db.get(AccessRequest, request_id, populate_existing=lock, with_for_update=lock or None)
 
-    async def approve_access_request(self, request, resolved_by: UUID | None, bypass_expiry: bool = False) -> AdminProfile:
-        is_expired = request.token_expires_at < datetime.now(timezone.utc)
-        if request.status != "pending" or request.token_used or (is_expired and not bypass_expiry):
-            raise HTTPException(status_code=400, detail="Invalid, used, or expired token.")
-
-        request.status = "approved"
-        request.token_used = True
-        request.resolved_at = datetime.now(timezone.utc)
-        request.resolved_by = resolved_by
-
-        if getattr(request, 'profile_id', None):
-            result = await self.db.execute(select(AdminProfile).where(AdminProfile.id == request.profile_id))
-            existing_profile = result.scalar_one_or_none()
-            if existing_profile:
-                existing_profile.role = "editor"
-                self.db.add(existing_profile)
-                new_profile = existing_profile
-            else:
-                raise HTTPException(status_code=404, detail="Profile associated with this request not found.")
-        else:
-            # Fallback for older requests without profile_id
-            result = await self.db.execute(select(AdminProfile).where(AdminProfile.email == request.email).limit(1))
-            existing_profile = result.scalar_one_or_none()
-            
-            if existing_profile:
-                existing_profile.role = "editor"
-                self.db.add(existing_profile)
-                new_profile = existing_profile
-            else:
-                new_profile = AdminProfile(
-                    email=request.email,
-                    role="editor",
-                    auth_provider='local',
-                    provider_id=None,
-                    password_hash=None
-                )
-                self.db.add(new_profile)
-
+    async def approve_access_request(self, request: AccessRequest, resolved_by: UUID) -> AdminProfile:
+        if request.status != "pending":
+            raise HTTPException(status_code=400, detail="Somebody already decided about this request.")
+        # An old request without an account proves nothing about who asked.
+        profile = await self.get_profile(request.profile_id, lock=True) if request.profile_id else None
+        if not profile:
+            raise HTTPException(status_code=404, detail="The account of this request does not exist any more.")
+        if profile.role == "viewer":  # Somebody may have made this person an admin meanwhile.
+            profile.role = "editor"
+        request.status, request.resolved_at, request.resolved_by = "approved", datetime.now(timezone.utc), resolved_by
         await self.db.commit()
-        await self.db.refresh(new_profile)
-        return new_profile
+        return profile
 
     async def reject_access_request(self, request, resolved_by: UUID) -> None:
         if request.status != "pending":

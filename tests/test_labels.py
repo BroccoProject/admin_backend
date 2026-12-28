@@ -6,7 +6,7 @@ import pytest
 from domain.recipes.difficulty import EASY, HARD, MEDIUM, difficulty
 from domain.recipes.skills import main_first
 from domain.taxonomy import DIFFICULTIES, OPTIONS, SKILLS, as_response
-from helpers import changed, recipe
+from helpers import changed, recipe, save
 from infrastructure.database.models import Recipe, Technique
 from services.ingredients.foods import DATA
 from services.pipeline.checks import hands_on
@@ -87,9 +87,9 @@ async def test_an_import_brings_its_labels(kitchen):  # noqa: F811
 async def test_the_editor_keeps_the_order_of_skills_and_needs_both_labels(api):
     dish = await recipe(api, skills=["sauces", "grains", "knife_work"])
     assert dish["data"]["skills"] == ["sauces", "grains", "knife_work"]
-    put = await api.put(f"/recipes/{dish['id']}", json=changed(dish, cuisine=None, dish_type=None))
+    put = await save(api, dish["id"], changed(dish, cuisine=None, dish_type=None))
     assert "cuisine, kind of dish" in next(c for c in put.json()["checks"] if c["key"] == "details")["problem"]
-    assert (await api.put(f"/recipes/{dish['id']}", json=changed(dish, cuisine="Atlantis"))).status_code == 422
+    assert (await save(api, dish["id"], changed(dish, cuisine="Atlantis"))).status_code == 422
 
 
 def test_a_recipe_of_the_first_app_still_opens():

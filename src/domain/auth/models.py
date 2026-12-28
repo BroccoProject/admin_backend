@@ -14,3 +14,4 @@ class AdminUser:
     role: UserRole
     auth_provider: str
     provider_id: str | None = None
+    email_confirmed: bool = False

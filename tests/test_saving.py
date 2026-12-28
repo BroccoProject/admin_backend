@@ -5,7 +5,7 @@ from uuid import uuid4
 from PIL import Image
 from sqlalchemy import select, text
 
-from helpers import changed, ingredient, recipe
+from helpers import changed, ingredient, recipe, save
 from infrastructure import storage
 from infrastructure.database.models import Ingredient, RecipeStep, RecipeVersion
 
@@ -16,7 +16,7 @@ async def test_editing_keeps_translations_unless_the_text_changed(api, db):
     await db.commit()
     data = changed(detail)
     data["steps"] = [{**data["steps"][1], "instruction": "Fry the chicken slowly."}, data["steps"][0]]
-    assert (await api.put(f"/recipes/{detail['id']}", json=data)).status_code == 200
+    assert (await save(api, detail['id'], data)).status_code == 200
     steps = (await db.execute(select(RecipeStep).order_by(RecipeStep.step_number))).scalars().all()
     assert [s.instruction for s in steps] == ["Fry the chicken slowly.", "Boil the pasta."]
     assert [s.instruction_i18n for s in steps] == [{}, {"pl": "Boil the pasta."}]
@@ -27,14 +27,14 @@ async def test_saved_recipe_comes_back_the_same(api):
     detail = await recipe(api, videos=[{"youtube_id": "dQw4w9WgXcQ", "title": "Video", "start_seconds": 5}])
     again = (await api.get(f"/recipes/{detail['id']}")).json()
     assert again["data"] == detail["data"]
-    assert (await api.put(f"/recipes/{detail['id']}", json=detail["data"])).json()["data"] == detail["data"]
+    assert (await save(api, detail['id'], detail["data"])).json()["data"] == detail["data"]
     # Saving without a change makes no new version: one from creating, one from filling it in.
     assert len((await api.get(f"/recipes/{detail['id']}/versions")).json()) == 2
 
 
 async def test_going_back_to_an_earlier_version(api):
     detail = await recipe(api)
-    await api.put(f"/recipes/{detail['id']}", json=changed(detail, title="Worse", steps=detail["data"]["steps"][:1]))
+    await save(api, detail['id'], changed(detail, title="Worse", steps=detail["data"]["steps"][:1]))
     versions = (await api.get(f"/recipes/{detail['id']}/versions")).json()
     assert [v["title"] for v in versions] == ["Worse", "Chicken pasta", "Chicken pasta"]
     back = (await api.post(f"/recipes/{detail['id']}/versions/{versions[1]['id']}/restore")).json()
@@ -45,10 +45,10 @@ async def test_wrong_lines_are_refused(api):
     detail = await recipe(api)
     line = detail["data"]["ingredients"][0]
     url = f"/recipes/{detail['id']}"
-    assert "twice" in (await api.put(url, json=changed(detail, ingredients=[line, line]))).json()["detail"]
-    assert "not on the list" in (await api.put(url, json=changed(detail, ingredients=[line]))).json()["detail"]
-    assert (await api.put(url, json=changed(detail, skills=["flying"]))).status_code == 422
-    assert (await api.put(url, json=changed(detail, title=" "))).status_code == 422
+    assert "twice" in (await save(api, detail["id"], changed(detail, ingredients=[line, line]))).json()["detail"]
+    assert "not on the list" in (await save(api, detail["id"], changed(detail, ingredients=[line]))).json()["detail"]
+    assert (await save(api, detail["id"], changed(detail, skills=["flying"]))).status_code == 422
+    assert (await save(api, detail["id"], changed(detail, title=" "))).status_code == 422
     assert (await api.get(url)).json()["data"] == detail["data"]
 
 
@@ -57,14 +57,14 @@ async def test_publishing_needs_all_checks(api):
     url = f"/recipes/{detail['id']}"
     response = await api.post(f"{url}/publish")
     assert response.status_code == 422 and "credit" in response.json()["detail"]
-    good = (await api.put(url, json=changed(detail, image_credit="Ann"))).json()
+    good = (await save(api, detail["id"], changed(detail, image_credit="Ann"))).json()
     assert all(c["ok"] for c in good["checks"])
     assert (await api.post(f"{url}/publish")).json()["status"] == "published"
     # A published recipe cannot be saved in a broken state.
-    assert (await api.put(url, json=changed(good, description=""))).status_code == 422
+    assert (await save(api, detail["id"], changed(good, description=""))).status_code == 422
     assert (await api.get(url)).json()["data"]["description"] == "Pasta with chicken."
     # A skill is never missing: code fills it in.
-    without = (await api.put(url, json=changed(good, skills=[]))).json()
+    without = (await save(api, detail["id"], changed(good, skills=[]))).json()
     assert without["data"]["skills"] and without["status"] == "published" and all(c["ok"] for c in without["checks"])
 
 

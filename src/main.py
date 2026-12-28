@@ -12,7 +12,7 @@ from api.routers.sites import router as sites_router
 from api.routers.step_photos import router as step_photos_router
 from api.routers.auth import router as auth_router
 from api.routers.access_requests import router as access_requests_router
-from domain.exceptions import InvalidInputError
+from domain.exceptions import ChangedMeanwhileError, InvalidInputError
 from infrastructure.storage import FOLDER
 from pydantic import ValidationError
 
@@ -33,6 +33,11 @@ app.add_middleware(
 @app.exception_handler(InvalidInputError)
 async def invalid_input(_: Request, error: InvalidInputError) -> JSONResponse:
     return JSONResponse(status_code=422, content={"detail": str(error)})
+
+
+@app.exception_handler(ChangedMeanwhileError)
+async def changed_meanwhile(_: Request, error: ChangedMeanwhileError) -> JSONResponse:
+    return JSONResponse(status_code=409, content={"detail": str(error)})
 
 
 @app.exception_handler(ValidationError)

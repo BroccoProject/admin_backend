@@ -1,11 +1,14 @@
+import hashlib
+from collections.abc import Callable
 from datetime import datetime, timezone
 from uuid import UUID
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domain.exceptions import InvalidInputError
+from domain.exceptions import ChangedMeanwhileError, InvalidInputError
 from domain.recipes.card_amounts import fit
+from domain.recipes.matching import Names
 from domain.recipes.models import RecipeInput
 from domain.recipes.rules import USUAL_KCAL, Calculated, publish_checks
 from domain.recipes.skills import skills_of
@@ -34,6 +37,11 @@ def as_input(recipe: Recipe) -> RecipeInput:
         videos=lines(sorted(recipe.videos, key=lambda v: v.sort_order),
                      "youtube_id", "title", "channel", "thumbnail_url", "start_seconds", "note"),
     )
+
+
+def revision_of(data: RecipeInput) -> str:
+    """Tells if two people look at the same content. New nutrition values are no new content, so they never get in the way of saving."""
+    return hashlib.sha256(data.model_dump_json().encode()).hexdigest()[:32]
 
 
 def follow_list(before: RecipeInput, data: RecipeInput) -> RecipeInput:
@@ -65,6 +73,14 @@ def list_row(recipe: Recipe) -> dict:
     return {field: getattr(recipe, field) for field in fields}
 
 
+def together(problems: list[str], most: int = 5) -> str:
+    """One message about several recipes that were chosen together."""
+    if len(problems) == 1:
+        return problems[0]
+    more = f" And {len(problems) - most} more." if len(problems) > most else ""
+    return f"{' '.join(problems[:most])}{more}"
+
+
 class RecipeService:
     """db holds what the app shows, admin_db what only the panel needs, such as earlier versions."""
 
@@ -78,14 +94,15 @@ class RecipeService:
 
     async def detail(self, recipe_id: UUID) -> dict:
         recipe = await self.repository.get(recipe_id)
-        checks = self._checks(recipe)
+        checks = self._checks(recipe, await self._library())
         await self.db.commit()
         await self.db.refresh(recipe, ["updated_at"])  # The database sets it when the rules gave new values.
         maps = await self.db.execute(select(Category.id, Category.title).join(RoadmapNode).where(RoadmapNode.recipe_id == recipe_id))
         calculated = ("kcal", "protein_g", "carbs_g", "fat_g", "options", "allergens", "main_protein")
+        data = as_input(recipe)
         return {
             "id": recipe.id, "status": recipe.status, "origin": recipe.origin, "updated_at": recipe.updated_at,
-            "data": as_input(recipe), "calculated": {key: getattr(recipe, key) for key in calculated},
+            "revision": revision_of(data), "data": data, "calculated": {key: getattr(recipe, key) for key in calculated},
             "checks": checks,
             "roadmaps": [{"id": i, "title": t} for i, t in maps],
         }
@@ -95,13 +112,25 @@ class RecipeService:
         await self._write(recipe, data, by, "Created")
         return recipe.id
 
-    async def save(self, recipe_id: UUID, data: RecipeInput, *, by: str, why: str = "Edited") -> dict:
-        recipe = await self.repository.get(recipe_id)
-        if as_input(recipe) != data:
+    async def change(self, recipe_id: UUID, edit: Callable[[RecipeInput], RecipeInput], *, by: str, why: str) -> dict:
+        """The only way to change a recipe. "edit" gets it as it is now and returns it as it should be.
+        The recipe is locked in between, so the server, the worker and other people cannot undo each other's changes."""
+        recipe = await self.repository.get(recipe_id, lock=True)
+        now = as_input(recipe)
+        data = edit(now.model_copy(deep=True))
+        if data != now:
             if why != BY_AI:
                 await self._refuse_while_ai_writes(recipe_id)
             await self._write(recipe, data, by, why)
         return await self.detail(recipe_id)
+
+    async def save(self, recipe_id: UUID, data: RecipeInput, revision: str, *, by: str) -> dict:
+        """A whole recipe from the editor. "revision" says what the person saw when they started."""
+        def edit(now: RecipeInput) -> RecipeInput:
+            if data != now and revision != revision_of(now):
+                raise ChangedMeanwhileError("Somebody changed this recipe after you opened it, so nothing was saved.")
+            return data
+        return await self.change(recipe_id, edit, by=by, why="Edited")
 
     async def _refuse_while_ai_writes(self, recipe_id: UUID) -> None:
         if (await self.admin_db.execute(select(ImportItem.id).where(ImportItem.recipe_id == recipe_id, ImportItem.status.in_(("waiting", "running"))).limit(1))).first():
@@ -112,8 +141,8 @@ class RecipeService:
         recipe = await self.repository.get(recipe.id)
         self._calculate(recipe)
         recipe.updated_at = datetime.now(timezone.utc)
-        if recipe.status == "published":
-            self._refuse_problems(recipe)
+        if recipe.status == "published" and (problem := (await self.problems([recipe])).get(recipe.id)):
+            raise InvalidInputError(problem)
         # The published app reads name and photo from the roadmap, so they follow the recipe.
         await self.db.execute(update(RoadmapNode).where(RoadmapNode.recipe_id == recipe.id).values(title=recipe.title, preview_image_url=recipe.image_url))
         # First the recipe: an extra version without a change would be confusing, a missing one is not.
@@ -150,32 +179,54 @@ class RecipeService:
             recipe.skills = skills
         return recalculate(recipe)
 
-    def _checks(self, recipe: Recipe) -> list[dict]:
+    async def _library(self) -> Names:
+        """The names of all our ingredients, to find those that a step names."""
+        rows = (await self.db.execute(select(Ingredient).order_by(Ingredient.name))).scalars()
+        return Names.build((row, row.name, row.aliases or []) for row in rows)
+
+    def _checks(self, recipe: Recipe, library: Names) -> list[dict]:
         used = {row.ingredient.name for step in recipe.steps for row in step.ingredients}
-        return publish_checks(recipe, foods_of(recipe), self._calculate(recipe).problems, used)
+        return publish_checks(recipe, foods_of(recipe), self._calculate(recipe).problems, used, library)
 
     async def summaries(self, ids: list[UUID]) -> dict[UUID, dict]:
         """What the review list needs about many recipes at once."""
+        library = await self._library()
         return {recipe.id: {"title": recipe.title, "image_url": recipe.image_url, "status": recipe.status,
-                            "failed": [c["problem"] for c in self._checks(recipe) if not c["ok"]]}
+                            "failed": [c["problem"] for c in self._checks(recipe, library) if not c["ok"]]}
                 for recipe in await self.repository.get_many(ids)}
 
-    def _refuse_problems(self, recipe: Recipe) -> None:
-        if failed := [c for c in self._checks(recipe) if not c["ok"]]:
-            raise InvalidInputError(f"{recipe.title} cannot be published yet. {failed[0]['problem']}.")
+    async def locked(self, ids: list[UUID]) -> list[Recipe]:
+        """These recipes, and nobody else can change them until the next commit."""
+        recipes = await self.repository.get_many(ids, lock=True)
+        if len(recipes) < len(set(ids)):
+            raise InvalidInputError("This recipe does not exist any more." if len(ids) == 1 else "Some of these recipes do not exist any more. Reload the page.")
+        return recipes
+
+    async def problems(self, recipes: list[Recipe]) -> dict[UUID, str]:
+        """Why recipes cannot be published. Those that can are not in the answer."""
+        library = await self._library()
+        failed = {recipe.id: next((c["problem"] for c in self._checks(recipe, library) if not c["ok"]), None) for recipe in recipes}
+        return {recipe.id: f"{recipe.title} cannot be published yet. {failed[recipe.id]}." for recipe in recipes if failed[recipe.id]}
+
+    async def publish(self, recipes: list[Recipe]) -> None:
+        """Publishes all of these locked recipes in one transaction, or none of them."""
+        if problems := await self.problems(recipes):
+            raise InvalidInputError(together(list(problems.values())))
+        for recipe in recipes:
+            recipe.status, recipe.published_at = "published", recipe.published_at or datetime.now(timezone.utc)
+        await self.db.commit()
 
     async def set_status(self, recipe_id: UUID, published: bool) -> dict:
-        recipe = await self.repository.get(recipe_id)
+        [recipe] = await self.locked([recipe_id])
         if published:
-            self._refuse_problems(recipe)
-            recipe.published_at = recipe.published_at or datetime.now(timezone.utc)
+            await self.publish([recipe])
         else:
             maps = (await self.db.execute(select(Category.title).join(RoadmapNode).where(
                 RoadmapNode.recipe_id == recipe_id, Category.status == "published"))).scalars().all()
             if maps:
                 raise InvalidInputError(f"Take the dish off these published roadmaps first: {', '.join(maps)}.")
-        recipe.status = "published" if published else "draft"
-        await self.db.commit()
+            recipe.status = "draft"
+            await self.db.commit()
         return await self.detail(recipe_id)
 
     async def delete(self, recipe_id: UUID) -> None:
@@ -208,8 +259,8 @@ class RecipeService:
         version = await self.admin_db.get(RecipeVersion, version_id)
         if version is None or version.recipe_id != recipe_id:
             raise InvalidInputError("This version does not exist.")
-        return await self.save(recipe_id, RecipeInput.model_validate(version.data), by=by,
-                               why=f"Back to {version.created_at:%d %b %H:%M}")
+        data = RecipeInput.model_validate(version.data)
+        return await self.change(recipe_id, lambda _: data, by=by, why=f"Back to {version.created_at:%d %b %H:%M}")
 
     async def overview(self) -> dict:
         published = Recipe.status == "published"

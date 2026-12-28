@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from domain.roadmaps.rules import Dish, RoadmapInput, checks, shares_too_much
-from helpers import changed, recipe
+from helpers import changed, recipe, save
 from infrastructure.ai.service import TextAI
 from infrastructure.database.connection_admin import AsyncAdminSessionLocal
 from infrastructure.database.models import Profile, RoadmapNode, UserCompletedNode
@@ -91,7 +91,7 @@ async def test_a_dish_that_stays_keeps_its_node_and_its_finished_mark(api, db):
 
     # The published app shows the name that is stored on the roadmap.
     detail = (await api.get(f"/recipes/{first}")).json()
-    await api.put(f"/recipes/{first}", json=changed(detail, title="New name"))
+    await save(api, first, changed(detail, title="New name"))
     assert (await nodes())[first].title == "New name"
 
 

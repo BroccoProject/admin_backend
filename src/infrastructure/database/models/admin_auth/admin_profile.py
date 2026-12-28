@@ -17,6 +17,9 @@ class AdminProfile(AdminBase):
     auth_provider: Mapped[str] = mapped_column(String, nullable=False)
     provider_id: Mapped[str | None] = mapped_column(String, nullable=True)
     password_hash: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Google and GitHub confirm the address. Who signs up with a password gets a link. Without it anybody could sign up as a colleague.
+    email_confirmed_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    confirmation_sent_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
     role: Mapped[str] = mapped_column(
         SAEnum('editor', 'admin', 'viewer', name='admin_role'),
         nullable=False,
@@ -29,6 +32,10 @@ class AdminProfile(AdminBase):
         ForeignKey("admin_profiles.id", ondelete="SET NULL"),
         nullable=True
     )
+
+    @property
+    def email_confirmed(self) -> bool:
+        return self.email_confirmed_at is not None
 
     __table_args__ = (
         CheckConstraint(auth_provider.in_(['google', 'github', 'local']), name='check_auth_provider'),

@@ -378,7 +378,7 @@ def card_problems(draft: CardsDraft, facts: dict) -> list[dict]:
     listed = {i for card in draft.cards for i in card.ingredients}
     for index, item in enumerate(facts["ingredients"], 1):
         if index not in listed:
-            found.append(problem("cards", f"No card uses ingredient {index} ({item['name']})", unused=True))
+            found.append(problem("cards", f"No card uses ingredient {index} ({item['name']})", publishing=True))
     covered = {i for card in draft.cards for i in card.from_steps}
     for index in range(1, len(facts["steps"]) + 1):
         if index not in covered and not is_heading(facts["steps"][index - 1]["quote"]):

@@ -44,8 +44,11 @@ def singular(word: str) -> str:
     return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
 
 
+WORD = re.compile(r"\d+(?=%)|[a-zà-ÿ]+")
+
+
 def tokens(text: str) -> tuple[str, ...]:
-    return tuple(singular(w) for w in re.findall(r"\d+(?=%)|[a-zà-ÿ]+", plain(text)))
+    return tuple(singular(w) for w in WORD.findall(plain(text)))
 
 
 SPELLINGS = {"lasagna": "lasagne", "chili": "chilli", "chile": "chilli", "omelet": "omelette", "yoghurt": "yogurt", "stirfry": "stir", "stirfried": "stir",
@@ -128,14 +131,22 @@ class Names:
         return word.isdigit() or word in DESCRIBING_SINGULAR and word not in CHANGING  # The number is from "93% lean beef mince".
 
     def in_text(self, text: str) -> dict[object, tuple[str, ...]]:
-        """Every ingredient that is named somewhere in a text. The longest name wins, so "peanut butter" is not butter."""
-        words, found, position = tokens(text), {}, 0
+        """Every ingredient that is named somewhere in a text."""
+        found = {}
+        for key, name, _, _ in self.places(plain(text)):
+            found.setdefault(key, name)
+        return found
+
+    def places(self, text: str) -> list[tuple[object, tuple[str, ...], int, int]]:
+        """Every ingredient in a plain text, with its name and where that starts and ends. The longest name wins, so "peanut butter" is not butter."""
+        parts = list(WORD.finditer(text))
+        words, found, position = [singular(part[0]) for part in parts], [], 0
         longest = max(map(len, self.by_words), default=0)
         while position < len(words):
             for size in range(min(longest, len(words) - position), 0, -1):
-                name = words[position:position + size]
+                name = tuple(words[position:position + size])
                 if name in self.by_words:
-                    found.setdefault(self.by_words[name], name)
+                    found.append((self.by_words[name], name, parts[position].start(), parts[position + size - 1].end()))
                     position += size - 1
                     break
             position += 1

@@ -1,10 +1,12 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, Field
 from uuid import UUID
 from datetime import datetime
 
+from domain.auth.models import UserRole
+
 class AccessRequestCreate(BaseModel):
-    email: EmailStr
-    message: str | None = None
+    """Who asks is known from the session, so there is no address in it."""
+    message: str | None = Field(None, max_length=1000)
 
 class AccessRequestResponse(BaseModel):
     id: UUID
@@ -24,6 +26,7 @@ class TeamMemberResponse(BaseModel):
     id: UUID
     email: str
     role: str
+    email_confirmed: bool
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -33,4 +36,4 @@ class TeamMemberListResponse(BaseModel):
     total: int
 
 class UpdateRoleRequest(BaseModel):
-    role: str
+    role: UserRole

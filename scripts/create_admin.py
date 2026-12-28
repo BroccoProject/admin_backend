@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent.parent / "src"))
@@ -29,7 +30,8 @@ async def create_admin(email: str, password: str | None):
                 auth_provider="local",
                 provider_id=None,
                 password_hash=password_hash,
-                role="admin"
+                role="admin",
+                email_confirmed_at=datetime.now(timezone.utc),  # Who runs this script vouches for the address.
             )
             db.add(new_profile)
             await db.commit()
@@ -60,6 +62,7 @@ async def create_admin(email: str, password: str | None):
 
         print(f"\nUpdating role to 'admin' for {email} (Provider: {target_profile.auth_provider})...")
         target_profile.role = "admin"
+        target_profile.email_confirmed_at = target_profile.email_confirmed_at or datetime.now(timezone.utc)
         if password_hash:
             target_profile.password_hash = password_hash
         await db.commit()

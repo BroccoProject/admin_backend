@@ -21,7 +21,7 @@ from services.pipeline.import_service import started_today
 from services.pipeline.pages import NoInternet, PageReader
 from services.pipeline.photos import PhotoFinder
 from services.pipeline.pipeline import STEPS, Pipeline, Stop
-from services.recipes.recipe_service import RecipeService, as_input
+from services.recipes.recipe_service import RecipeService
 from services.recipes.videos import VideoFinder
 from services.settings.settings_service import SettingsService
 from services.step_photos.step_photo_service import StepPhotoQueue
@@ -147,10 +147,8 @@ class Worker:
                 await db.commit()
                 if found["chosen"]:
                     async with AsyncSessionLocal() as recipes, AsyncAdminSessionLocal() as versions:
-                        service = RecipeService(recipes, versions)
-                        data = as_input(await service.repository.get(item.recipe_id))
-                        if not data.image_url:
-                            await service.save(item.recipe_id, data.model_copy(update=found["chosen"]), by=item.batch.created_by, why="Thumbnail found")
+                        await RecipeService(recipes, versions).change(
+                            item.recipe_id, lambda data: data if data.image_url else data.model_copy(update=found["chosen"]), by=item.batch.created_by, why="Thumbnail found")
 
     async def show_life(self) -> None:
         value = {"seen": now().isoformat(), "note": self.note if self.wait_until and self.wait_until > now() else None}

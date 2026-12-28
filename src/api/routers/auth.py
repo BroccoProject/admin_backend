@@ -15,6 +15,9 @@ class LoginRequest(BaseModel):
     email: str
     password: str
 
+class ConfirmEmail(BaseModel):
+    token: str
+
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 @router.get("/google")
@@ -34,12 +37,10 @@ async def google_oauth_callback(code: str, service: AdminService = Depends(get_a
     email = user_info.get("email")
     if not google_sub or not email:
         raise HTTPException(status_code=400, detail="Invalid user info from Google")
+    if user_info.get("email_verified") not in (True, "true"):
+        raise HTTPException(status_code=400, detail="Google has not confirmed your email address yet")
         
     admin_user = await service.get_or_create_oauth_profile("google", google_sub, email)
-    if not admin_user:
-        status = await service.get_auth_status_for_email(email)
-        return RedirectResponse(url=f"{settings.FRONTEND_URL}/auth/pending?status={status}")
-        
     jwt_token = create_jwt(admin_user.id, admin_user.role.value if hasattr(admin_user.role, 'value') else admin_user.role)
     
     response = RedirectResponse(url=f"{settings.FRONTEND_URL}/dashboard")
@@ -72,10 +73,6 @@ async def github_oauth_callback(code: str, service: AdminService = Depends(get_a
         raise HTTPException(status_code=400, detail="Invalid user info from GitHub")
         
     admin_user = await service.get_or_create_oauth_profile("github", github_id, email)
-    if not admin_user:
-        status = await service.get_auth_status_for_email(email)
-        return RedirectResponse(url=f"{settings.FRONTEND_URL}/auth/pending?status={status}")
-        
     jwt_token = create_jwt(admin_user.id, admin_user.role.value if hasattr(admin_user.role, 'value') else admin_user.role)
     
     response = RedirectResponse(url=f"{settings.FRONTEND_URL}/dashboard")
@@ -91,8 +88,15 @@ async def github_oauth_callback(code: str, service: AdminService = Depends(get_a
 
 @router.post("/register")
 async def register_local(request: LoginRequest, service: AdminService = Depends(get_admin_service)):
-    await service.register_local(request.email, request.password)
-    return {"detail": "Registration successful. Request access to use the panel."}
+    return {"detail": await service.register_local(request.email, request.password)}
+
+@router.post("/send-confirmation", status_code=204)
+async def send_confirmation(user: AdminUser = Depends(get_current_admin_user), service: AdminService = Depends(get_admin_service)):
+    await service.send_confirmation(user.id)
+
+@router.post("/confirm-email", status_code=204)
+async def confirm_email(body: ConfirmEmail, user: AdminUser = Depends(get_current_admin_user), service: AdminService = Depends(get_admin_service)):
+    await service.confirm_email(user.id, body.token)
 
 @router.post("/login")
 async def login_local(request: LoginRequest, service: AdminService = Depends(get_admin_service)):
@@ -125,7 +129,7 @@ async def get_current_user_info(
     current_user: AdminUser = Depends(get_current_admin_user),
     service: AdminService = Depends(get_admin_service)
 ):
-    status = await service.get_auth_status_for_email(current_user.email)
+    status = await service.access_status(current_user)
     return {
         "email": current_user.email, 
         "role": current_user.role,

@@ -11,11 +11,12 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from domain.exceptions import InvalidInputError
+from domain.recipes.models import RecipeInput
 from infrastructure.ai.base import AIBadAnswer, AIError, AIUnavailable
 from infrastructure.ai.comfyui import ComfyUI
 from infrastructure.database.models import Recipe, RecipeStep, StepPhoto
 from infrastructure.storage import save_photo
-from services.recipes.recipe_service import RecipeService, as_input
+from services.recipes.recipe_service import RecipeService
 from services.settings.settings_service import SettingsService
 
 log = logging.getLogger("worker")
@@ -133,12 +134,12 @@ class StepPhotoService:
 
     async def use(self, recipe_id: UUID, step_id: UUID, url: str, is_ai: bool, by: str) -> None:
         """Puts a picture into the recipe: the new one from AI, or one that was uploaded."""
-        recipe, _ = await self._recipe(recipe_id)
-        data = as_input(recipe).model_copy(deep=True)
-        for step in data.steps:
-            if step.id == step_id:
-                step.image_url, step.image_is_ai = url, is_ai
-        await self.recipes.save(recipe_id, data, by=by, why="Step photo")
+        def edit(data: RecipeInput) -> RecipeInput:
+            for step in data.steps:
+                if step.id == step_id:
+                    step.image_url, step.image_is_ai = url, is_ai
+            return data
+        await self.recipes.change(recipe_id, edit, by=by, why="Step photo")
         await self.discard(recipe_id, step_id)
 
 

@@ -9,7 +9,7 @@ from sqlalchemy.exc import OperationalError
 
 import worker as worker_module
 from domain.recipes.safety import hides_raw
-from helpers import ingredient
+from helpers import ingredient, save
 from infrastructure.ai import claude_code
 from infrastructure.ai.base import AIBadAnswer, AIUnavailable, Question
 from infrastructure.ai.local_models import messages
@@ -87,7 +87,7 @@ async def test_a_wrong_match_is_not_learned(kitchen):  # noqa: F811
         for line in lines:
             if line["ingredient_id"] == ids["salt"]:
                 line.update(ingredient_id=ids["white rice"], amount=None, unit=None)
-    assert (await kitchen.put(f"/recipes/{item['recipe_id']}", json=data)).status_code == 200
+    assert (await save(kitchen, item['recipe_id'], data)).status_code == 200
     assert next(p for p in (await review(kitchen, item))["problems"] if p["key"] == question["key"])["solved"]
     await kitchen.post(f"/imports/review/{item['id']}/solve", json={"key": question["key"]})
     assert await aliases(kitchen, "salt") == []
@@ -120,12 +120,12 @@ async def test_ai_keeps_the_cards_that_a_person_edited(kitchen):  # noqa: F811
     item = (await run(kitchen, FakeAI()))["items"][0]
     data = (await review(kitchen, item))["recipe"]["data"]
     data["steps"][0].update(instruction="Fry the chicken for 9 minutes, my way.", duration_seconds=540, image_url="/media/mine.webp")
-    data = (await kitchen.put(f"/recipes/{item['recipe_id']}", json=data)).json()["data"]
+    data = (await save(kitchen, item['recipe_id'], data)).json()["data"]
 
     change = f"/imports/review/{item['id']}/change"
     for wish in ("Make card 3 shorter", "Make card 3 even shorter"):  # The second time the card still belongs to the person.
         await kitchen.post(change, json={"wish": wish})
-        refused = await kitchen.put(f"/recipes/{item['recipe_id']}", json={**data, "description": "Edited meanwhile."})
+        refused = await save(kitchen, item['recipe_id'], {**data, "description": "Edited meanwhile."})
         assert refused.status_code == 422 and "AI is writing" in refused.json()["detail"]
         answer = answer_with_marks(1)
         answer["cards"][2]["text"] = "Add salt." if "even" in wish else "Add salt to taste."
@@ -153,7 +153,7 @@ async def test_ai_keeps_added_and_deleted_cards(kitchen):  # noqa: F811
     data = (await review(kitchen, item))["recipe"]["data"]
     mine = {"title": "Set the table", "instruction": "Put 2 plates on the table.", "ingredients": []}
     data["steps"] = [data["steps"][0], mine, data["steps"][1]]
-    await kitchen.put(f"/recipes/{item['recipe_id']}", json=data)
+    await save(kitchen, item['recipe_id'], data)
     await kitchen.post(f"/imports/review/{item['id']}/change", json={"wish": "Simpler words"})
     answer = answer_with_marks(2)
     answer["cards"] = [answer["cards"][0], answer["cards"][1], cards()["cards"][1]]

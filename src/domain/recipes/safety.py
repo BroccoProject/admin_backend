@@ -127,25 +127,59 @@ NO_NAME = set("ground white red dark fresh raw lean whole large king tiger bonel
 ALSO_VERBS = {"chop", "mince", "roast", "fillet"}
 
 
-# What people write instead of a temperature.
-SAFE = re.compile(r"\b(?:no|not|no longer|no more|isn't|without(?: any)?) pink\b|\bcooked (?:all the way |right )?through\b|\bjuices? (?:run|runs|are|is) clear\b"
-                  r"|\b(?:piping|steaming) hot\b|\b(?:hot|heated) (?:all the way |right )?through\b", re.I)
+# What people write instead of a temperature. The first can only be about meat, the last also about a soup.
+MEAT_IS_DONE = re.compile(r"\b(?:no|not|no longer|no more|isn't|without(?: any)?) pink\b|\bjuices? (?:run|runs|are|is) clear\b", re.I)
+COOKED_THROUGH = re.compile(r"\bcooked (?:all the way |right )?through\b", re.I)
+HOT = re.compile(r"\b(?:piping|steaming) hot\b|\b(?:hot|heated) (?:all the way |right )?through\b", re.I)
 SAFE_FISH = re.compile(r"\bsee[- ]through\b|\bopaque\b|\bflak|\bfirm\b|\bpull apart\b", re.I)
+# "Warm the milk to 80 °C" says nothing about the chicken on the same card.
+LIQUID = re.compile(r"\b(?:milk|water|cream|oil|butter|stock|broth|syrup|sugar|caramel|custard|sauce)\b", re.I)
 
 
-def missing_cue(name: str, group: str | None, note: str, wider: str, cards: list[dict], own: bool) -> str | None:
+def _sentences(text: str | None) -> list[str]:
+    return re.split(r"(?<=[.!?])\s+", text or "")
+
+
+def _hot_enough(sentence: str, degrees: int, food: str) -> bool:
+    found = [known[0] for m in TEMPERATURE.finditer(plain(sentence)) if (known := read_temperature(m[0])) and known[0] < 100]
+    return max(found, default=0) >= degrees and (not LIQUID.search(sentence) or mentions(sentence, food))
+
+
+def says_when_safe(cards: list[dict], using: list[int], hot: list[dict], degrees: int, group: str | None, food: str, others: list[str]) -> bool:
+    """Does a card say how to see that this food is safe? A cue only counts for the food it is about: a soup that is piping hot proves nothing about the chicken.
+    "using" are the cards that name the food, "hot" those that cook it, and "others" the other raw foods of the recipe."""
+    fish = group in ("fish", "seafood")
+
+    def sure(sentence: str) -> bool:
+        return bool(_hot_enough(sentence, degrees, food) or MEAT_IS_DONE.search(sentence) or COOKED_THROUGH.search(sentence) or fish and SAFE_FISH.search(sentence))
+
+    for number, card in enumerate(cards):
+        text, cue = _sentences(card["instruction"]), _sentences(card["done_when"])
+        if card in hot:
+            said = any(sure(s) or HOT.search(s) for s in text + cue)
+        elif number in using:  # "Rest the chicken. It has to be 74 °C inside."
+            said = any(sure(s) for s in cue) or any(sure(s) and mentions(s, food) for s in text)
+        else:  # "Simmer everything until the juices run clear" is about the chicken when nothing else is raw.
+            alone = using and number > using[0] and cooks(card) and not any(mentions(card["instruction"], other) for other in others)
+            said = alone and any(MEAT_IS_DONE.search(s) for s in text + cue)
+        if said:
+            return True
+    return False
+
+
+def missing_cue(name: str, group: str | None, note: str, wider: str, cards: list[dict], own: bool, others: list[str]) -> str | None:
     """The sentence that a recipe still needs, because no card says how to see that this meat or fish is safe. "wider" is chicken for a chicken thigh.
     Sushi has no card that cooks the fish. For imports Review asks about that. In an own recipe only poultry and minced meat are never meant to be raw."""
     rule = rule_for(name, group, note)
     if not rule:
         return None
-    text = " ".join(f"{c['instruction']} {c['done_when']}" for c in cards)
-    degrees = [known[0] for m in TEMPERATURE.finditer(plain(text)) if (known := read_temperature(m[0])) and known[0] < 100]
-    if max(degrees, default=0) >= rule[0] or SAFE.search(text) or group in ("fish", "seafood") and SAFE_FISH.search(text):
+    food = f"{name} {wider}"
+    using = [i for i, c in enumerate(cards) if name in c["names"] or mentions(f"{MEANWHILE.sub(' ', c['instruction'])} {c['done_when']}", food)]
+    hot = cooking_cards(cards, using, food)
+    if says_when_safe(cards, using, hot, rule[0], group, food, others):
         return None
-    using = [i for i, c in enumerate(cards) if name in c["names"] or mentions(MEANWHILE.sub(" ", c["instruction"]), f"{name} {wider}")]
     always = own and (group == "poultry" or any(word in name.lower() for word in MINCED))
-    return rule[1] if always or cooking_cards(cards, using, f"{name} {wider}") else None
+    return rule[1] if always or hot else None
 
 
 def mentions(text: str, food: str) -> bool:
