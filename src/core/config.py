@@ -1,19 +1,20 @@
+import os
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# BROCCO_ENV=local is set by scripts/dev.py. Then no .env file is read at all, so the
+# live Supabase database cannot be reached by accident.
+LOCAL_MODE = os.getenv("BROCCO_ENV") == "local"
+
 
 class Settings(BaseSettings):
     DATABASE_URL: str
     DATABASE_URL_ADMIN: str
-    SECRET_KEY: str
-    GOOGLE_API_KEY: str
-    GEMINI_MODEL: str = "gemini-3.1-flash-lite-preview"
-    
-    SUPABASE_URL: str
-    SUPABASE_SERVICE_ROLE_KEY: str
-    
-    GOOGLE_CLIENT_ID: str
-    GOOGLE_CLIENT_SECRET: str
-    GOOGLE_REDIRECT_URI: str
-    
+
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_REDIRECT_URI: str = ""
+
     GITHUB_CLIENT_ID: str = ""
     GITHUB_CLIENT_SECRET: str = ""
     GITHUB_REDIRECT_URI: str = ""
@@ -31,7 +32,7 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: str = ""
 
     model_config = SettingsConfigDict(
-        env_file=[".env", "src/.env"],
+        env_file=None if LOCAL_MODE else [".env", "src/.env"],
         extra="ignore"
     )
 

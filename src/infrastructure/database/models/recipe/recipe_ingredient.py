@@ -11,6 +11,7 @@ class RecipeIngredient(Base):
     ingredient_id: Mapped[UUID] = mapped_column(ForeignKey("ingredients.id"), nullable=False)
     amount: Mapped[float | None] = mapped_column(Numeric)
     unit: Mapped[str | None] = mapped_column(Text)
+    prep_note: Mapped[str | None] = mapped_column(Text)
     sort_order: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
 
     __table_args__ = (

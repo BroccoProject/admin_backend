@@ -1,8 +1,6 @@
 from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Response
-from fastapi.responses import RedirectResponse
 
-from core.config import settings
 from api.dependencies.auth import IsAuthenticated, CanManageUsers, get_current_admin_user
 from api.dependencies.admin import get_admin_service
 from services.admin.admin_service import AdminService
@@ -24,16 +22,8 @@ async def create_access_request(
     current_user: AdminUser = Depends(get_current_admin_user),
     service: AdminService = Depends(get_admin_service)
 ):
-    req = await service.create_access_request(email=data.email, message=data.message, user_id=current_user.id)
+    req = await service.create_access_request(current_user.id, data.message)
     return AccessRequestResponse.model_validate(req)
-
-@router.get("/{token}/approve")
-async def approve_access_request(
-    token: UUID,
-    service: AdminService = Depends(get_admin_service)
-):
-    await service.approve_via_token(token)
-    return RedirectResponse(url=f"{settings.FRONTEND_URL}/access-requests/approved")
 
 @router.patch("/{id}/reject", response_model=AccessRequestResponse, dependencies=[CanManageUsers])
 async def reject_access_request(
@@ -56,12 +46,12 @@ async def get_access_requests(
     )
 
 @router.post("/{id}/approve", response_model=AccessRequestResponse, dependencies=[CanManageUsers])
-async def approve_access_request_direct(
+async def approve_access_request(
     id: UUID,
     current_admin: AdminUser = Depends(get_current_admin_user),
     service: AdminService = Depends(get_admin_service)
 ):
-    req = await service.approve_via_panel(request_id=id, resolved_by=current_admin.id)
+    req = await service.approve_access_request(request_id=id, resolved_by=current_admin.id)
     return AccessRequestResponse.model_validate(req)
 
 @router.get("/team", response_model=TeamMemberListResponse, dependencies=[CanManageUsers])
@@ -81,7 +71,7 @@ async def update_team_member_role(
     current_admin: AdminUser = Depends(get_current_admin_user),
     service: AdminService = Depends(get_admin_service)
 ):
-    profile = await service.update_team_member_role(member_id=id, role=data.role, current_admin_id=current_admin.id)
+    profile = await service.update_team_member_role(member_id=id, role=data.role.value, current_admin_id=current_admin.id)
     return TeamMemberResponse.model_validate(profile)
 
 @router.delete("/team/{id}", status_code=204, dependencies=[CanManageUsers])

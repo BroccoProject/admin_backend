@@ -26,9 +26,9 @@ services:
       - .env.dev
     depends_on:
       - db
-    # Override the command to use uvicorn with hot-reload directly and downgrade bcrypt for passlib compat
+    # Override the command to use uvicorn with hot-reload directly
     command: >
-      sh -c "uv sync && uv pip install bcrypt==3.2.2 && uvicorn main:app --host 0.0.0.0 --port 8000 --reload --app-dir src"
+      sh -c "uv sync && uvicorn main:app --host 0.0.0.0 --port 8000 --reload --app-dir src"
 
 volumes:
   admin_panel_db_data_dev:
